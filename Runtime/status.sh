@@ -8,10 +8,12 @@ REPORT=$HOME/Desktop/moz-status.txt
 
 # Keys, tokens and account names must not get into the report.
 hide_secrets() {
-    sed -E -e "s|$HOME|~|g" \
-        -e 's/[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+/<hidden>/g' \
-        -e 's/((user|account|login)[ _]?(name|id)?["]?[:=] *)[^ ,;]+/\1<hidden>/g' \
-        -e 's/[A-Za-z0-9_=+-]{16,}/<hidden>/g'
+    # Long words of only small letters are names of settings and errors.
+    MOZ_HOME=$HOME perl -pe '
+        s/\Q$ENV{MOZ_HOME}\E/~/g;
+        s/[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+/<hidden>/g;
+        s/((user|account|login)[ _]?(name|id)?"?[:=] *)[^ ,;]+/$1<hidden>/gi;
+        s/[A-Za-z0-9_=+-]{16,}/$& =~ m{^[a-z_]+=?$} ? $& : "<hidden>"/ge'
 }
 
 ANNOUNCEMENT=$(mktemp "${TMPDIR:-/tmp}/moz-status.XXXXXX") || exit 1

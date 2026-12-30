@@ -119,6 +119,10 @@ static void files(void) {
     CHECK(!flock(fd, LOCK_UN) && !flock(again, LOCK_EX | LOCK_NB));
     struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
     CHECK(!fcntl(fd, F_SETLK, &lock));
+    lock.l_type = F_UNLCK;
+    CHECK(!flock(again, LOCK_UN) && !fcntl(fd, F_SETLK, &lock));
+    lock.l_type = F_WRLCK;
+    CHECK(!fcntl(fd, F_SETLK, &lock) && !flock(again, LOCK_EX | LOCK_NB));
     // Replacing and removing while open.
     CHECK(!rename(other, path) && !fstat(fd, &st) && st.st_size == SIZE && pread(fd, back, 100, 99) == 100);
     check_bytes(back, 99, 100);
@@ -292,6 +296,44 @@ static int download(struct Download *c, int number) {
     return c->got == EACH;
 }
 
+/// How late things are that should take 20 ms, in ms.
+static void timers(void) {
+    int ep = epoll_create1(0), timer = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    struct epoll_event ev = {EPOLLIN, {0}};
+    struct itimerspec soon = {{0, 0}, {0, 20000000}};
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+    double late[5] = {0}, start;
+    uint64_t value;
+    CHECK(!epoll_ctl(ep, EPOLL_CTL_ADD, timer, &ev));
+    for (int i = 0; i < 30; i++) {
+        start = now();
+        usleep(20000);
+        late[0] += now() - start;
+        start = now();
+        CHECK(!poll(0, 0, 20));
+        late[1] += now() - start;
+        start = now();
+        CHECK(!epoll_wait(ep, &ev, 1, 20));
+        late[2] += now() - start;
+        start = now();
+        CHECK(!timerfd_settime(timer, 0, &soon, 0) && epoll_wait(ep, &ev, 1, 5000) == 1 && read(timer, &value, 8) == 8);
+        late[3] += now() - start;
+        start = now();
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        t.tv_nsec += 20000000;
+        if (t.tv_nsec >= 1000000000) t.tv_sec++, t.tv_nsec -= 1000000000;
+        pthread_mutex_lock(&mutex);
+        CHECK(pthread_cond_timedwait(&condition, &mutex, &t) == ETIMEDOUT);
+        pthread_mutex_unlock(&mutex);
+        late[4] += now() - start;
+    }
+    for (int i = 0; i < 5; i++) late[i] = late[i] / 30 * 1000 - 20;
+    printf("late: usleep %.1f, poll %.1f, epoll %.1f, timerfd %.1f, condition %.1f ms\n", late[0], late[1], late[2], late[3], late[4]);
+    close(ep), close(timer);
+}
+
 /// Edge-triggered, with a timer and an eventfd, like Boost.Asio does it.
 static void edges(void) {
     enum { N = 6 };
@@ -359,6 +401,7 @@ static void network(void) {
     CHECK(fd >= 0 && !bind(fd, (void *)&a, n) && !listen(fd, 50) && !getsockname(fd, (void *)&a, &n));
     port = ntohs(a.sin_port);
     CHECK(!pthread_create(&thread, 0, accept_all, (void *)(long)fd));
+    timers();
     blocking(kPoll);
     blocking(kSelect);
     edges();
