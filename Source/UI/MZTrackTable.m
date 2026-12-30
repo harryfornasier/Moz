@@ -115,7 +115,7 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
         _table.allowsMultipleSelection = YES;
         _table.rowHeight = 18;
         _table.intercellSpacing = NSMakeSize(8, 1);
-        _table.columnAutoresizingStyle = NSTableViewSequentialColumnAutoresizingStyle;
+        _table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
         _table.gridStyleMask = NSTableViewSolidVerticalGridLineMask;
         _table.gridColor = [NSColor colorWithCalibratedWhite:0.88 alpha:1];
 
@@ -171,7 +171,9 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
         column.minWidth = column.maxWidth = width;
         column.resizingMask = NSTableColumnNoResizing;
     } else {
-        column.minWidth = 28;
+        BOOL isFlexible = [@[@"name", @"artist", @"album"] containsObject:identifier];
+        column.minWidth = isFlexible ? 70 : 28;
+        column.resizingMask = NSTableColumnUserResizingMask | (isFlexible ? NSTableColumnAutoresizingMask : 0);
         column.sortDescriptorPrototype = [NSSortDescriptor sortDescriptorWithKey:identifier ascending:YES];
     }
     [_table addTableColumn:column];

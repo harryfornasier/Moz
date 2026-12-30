@@ -72,6 +72,10 @@ static const CGFloat MZHeaderHeight = 144;
     if (!self.item) return;
     BOOL isSaved = [[MZLibrary shared] isSaved:self.item], isArtist = [self.item isKindOfClass:[MZArtist class]];
     _save.title = isArtist ? (isSaved ? @"Unfollow" : @"Follow") : isSaved ? @"Remove from Library" : @"Add to Library";
+    // This is what removing means for these.
+    if (isSaved && [self.item isKindOfClass:[MZPlaylist class]] && [[(MZPlaylist *)self.item ownerID] isEqual:[MZLibrary shared].userID]) {
+        _save.title = @"Delete Playlist\u2026";
+    }
     _save.image = isSaved ? nil : MZIconImage(MZIconPlus, 11);
     _save.imagePosition = isSaved ? NSNoImage : NSImageLeft;
     CGFloat x = MZHeaderHeight;

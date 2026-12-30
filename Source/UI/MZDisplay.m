@@ -171,7 +171,7 @@ static const CGFloat MZTimeWidth = 44;
     NSString *artist = track.artistNames, *album = track.album.name;
     NSString *line = [artist length] && [album length] ? [NSString stringWithFormat:@"%@ \u2014 %@", artist, album]
         : [artist length] ? artist : album ?: @"";
-    MZDrawText(line, NSMakeRect(NSMinX(rect), middle - 14, NSWidth(rect), 14), [NSFont systemFontOfSize:11], light, NSCenterTextAlignment);
+    MZDrawText(line, NSMakeRect(NSMinX(rect), middle - 15, NSWidth(rect), 15), [NSFont systemFontOfSize:11], light, NSCenterTextAlignment);
 }
 
 - (void)drawPosition:(MZPlayer *)player {
