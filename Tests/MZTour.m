@@ -69,6 +69,10 @@ static void MZTour(void) {
 
     MZExpect(MZWait(10, ^{ return (BOOL)([[library itemsOf:MZLibraryTracks] count] > 50 && [[library itemsOf:MZLibraryPlaylists] count] == 4
             && [[library itemsOf:MZLibraryAlbums] count] && [[library itemsOf:MZLibraryArtists] count]); }), @"loads the library");
+    for (NSInteger list = 0; list < MZLibraryListCount; list++) {
+        printf("list %ld: %lu items, %s, %s\n", (long)list, (unsigned long)[[library itemsOf:list] count], [library isLoading:list] ? "loading" : "idle",
+               [[[library errorOf:list] localizedDescription] UTF8String] ?: "no error");
+    }
     [window makeKeyAndOrderFront:nil];
     NSTableView *table = MZFind([[window.contentView subviews][0] subviews][1], [NSTableView class]);
     MZExpect([table numberOfRows] == (NSInteger)[[library itemsOf:MZLibraryTracks] count], @"shows the songs");
@@ -137,7 +141,14 @@ static void MZTour(void) {
 @implementation MZGuide
 + (void)begin:(NSTimer *)timer {
     [NSApp activateIgnoringOtherApps:YES];
-    MZTour();
+    @try {
+        MZTour();
+    } @catch (NSException *exception) {
+        // AppKit would go on as if nothing had happened.
+        printf("exception: %s\n%s\n", [[exception reason] UTF8String], [[[exception callStackSymbols] description] UTF8String]);
+        fflush(stdout);
+        exit(1);
+    }
 }
 @end
 

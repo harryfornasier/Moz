@@ -559,6 +559,22 @@ static void testSignIn(void) {
     EQUAL(token, @"token");
 }
 
+static BOOL MZHasLibrary(void) {
+    for (NSInteger list = 0; list < MZLibraryListCount; list++) if (![[[MZLibrary shared] itemsOf:list] count]) return NO;
+    return YES;
+}
+
+/// The app has the library first, and shows it while it loads.
+static void testLibraryAfterSignIn(void) {
+    MZLibrary *library = [MZLibrary shared];
+    testSignIn();
+    [library refresh:MZLibraryTracks force:YES];
+    CHECK(MZWait(10, ^{ return MZHasLibrary(); }));
+    [[MZAuth shared] signOut];
+    CHECK(MZWait(5, ^{ return (BOOL)(![[library itemsOf:MZLibraryTracks] count]); }));
+    [MZAuth shared].clientID = @"";
+}
+
 static void testLibrary(void) {
     MZLibrary *library = [MZLibrary shared];
     for (NSInteger list = 0; list < MZLibraryListCount; list++) [library refresh:list];
@@ -678,7 +694,7 @@ int main(void) {
             testSkipsQueuedTracksThatAreNotWantedAnymore, testFollowsPausingAndResuming, testForgetsAWishThatDoesNotComeTrue,
             testShowsWhatOthersPlay, testLetsGoWhenPlaybackIsMoved, testReportsProblems, testWaitsForSoloist, testIgnoresWhatWasStopped,
             testLeavesSoloistAloneUntilPlaying, testIgnoresUnknownMessages,
-            testNotSignedIn, testSignIn, testLibrary, testSearch, testPlayer, testTLS,
+            testNotSignedIn, testLibraryAfterSignIn, testSignIn, testLibrary, testSearch, testPlayer, testTLS,
         };
         for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) @autoreleasepool { tests[i](); }
         printf("%lu checks, %lu failures\n", (unsigned long)MZChecks, (unsigned long)MZFailures);
