@@ -8,9 +8,51 @@ permissions:
   contents: read
 
 jobs:
-  mac:
-    runs-on: macos-15-intel
-    timeout-minutes: 30
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sw_vers; clang --version; python3 --version; ls /Applications | head -50
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build/downloads
+            build/libraries
+          key: build-${{ hashFiles('Scripts/*.sh') }}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+      - run: Scripts/build.sh --tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Moz
+          path: build/Moz.tar.gz
+      - run: tar -czf tests.tar.gz build/Moz.app build/tests build/libraries/cacert.pem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests
+          path: tests.tar.gz
+          retention-days: 3
+
+  # There is no Mavericks to rent, but the oldest Intel Mac that there is still finds most bugs.
+  test:
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests
+      - run: tar -xzf tests.tar.gz
+      - run: Tests/run.sh tests
+      - run: Tests/run.sh soloist
+        if: success() || failure()
+      - run: Tests/run.sh tour
+        if: success() || failure()
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        with:
+          name: pictures
+          path: build/pictures
+          retention-days: 7

@@ -1,0 +1,2816 @@
+diff --git a/blink/audio.c b/blink/audio.c
+new file mode 100644
+index 0000000..d671fea
+--- /dev/null
++++ b/blink/audio.c
+@@ -0,0 +1,303 @@
++#include "audio.h"
++
++#include <errno.h>
++#include <math.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++
++#include "errno.h"
++#include "log.h"
++#include "macros.h"
++#include "syscall.h"
++
++#ifdef __APPLE__
++#include <AudioUnit/AudioUnit.h>
++#include <CoreAudio/CoreAudio.h>
++#else
++#include <signal.h>
++#include <unistd.h>
++#endif
++
++#define RING    (1u << 20)  // samples, must be a power of two
++#define STREAMS 8
++
++struct Audio {
++  int rate;
++  int channels;
++  bool paused;
++  _Atomic(u64) wrote;    // samples from the guest
++  _Atomic(u64) played;   // samples taken by the device, only it changes this
++  _Atomic(u64) flushed;  // the device skips ahead to here
++  _Atomic(int) volume;
++  float gain;
++  float ring[RING];
++#ifdef __APPLE__
++  AudioUnit unit;
++#else
++  pthread_t thread;
++  _Atomic(bool) stop;
++  _Atomic(bool) idle;
++#endif
++};
++
++static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct Audio *g_streams[STREAMS];
++
++static u64 Position(struct Audio *a) {
++  u64 played = atomic_load_explicit(&a->played, memory_order_acquire);
++  u64 flushed = atomic_load_explicit(&a->flushed, memory_order_acquire);
++  return MAX(played, flushed);
++}
++
++// Runs on the real-time thread of the device, so this must not block.
++static void Render(struct Audio *a, float *out, u32 frames) {
++  u32 f;
++  int c;
++  float goal, step;
++  u64 pos = Position(a);
++  u64 have = atomic_load_explicit(&a->wrote, memory_order_acquire) - pos;
++  u32 n = MIN(frames, have / a->channels);
++  goal = atomic_load_explicit(&a->volume, memory_order_relaxed) / 1e6f;
++  step = frames ? (goal - a->gain) / frames : 0;  // avoids clicks
++  for (f = 0; f < n; ++f) {
++    for (c = 0; c < a->channels; ++c)
++      *out++ = a->ring[pos++ & (RING - 1)] * a->gain;
++    a->gain += step;
++  }
++  a->gain = goal;
++  memset(out, 0, (size_t)(frames - n) * a->channels * sizeof(*out));
++  atomic_store_explicit(&a->played, pos, memory_order_release);
++}
++
++#ifdef __APPLE__
++
++static OSStatus OnRender(void *arg, AudioUnitRenderActionFlags *flags,
++                         const AudioTimeStamp *when, UInt32 bus, UInt32 frames,
++                         AudioBufferList *data) {
++  Render((struct Audio *)arg, (float *)data->mBuffers[0].mData, frames);
++  return noErr;
++}
++
++static int OpenDevice(struct Audio *a) {
++  OSStatus err;
++  AURenderCallbackStruct cb = {OnRender, a};
++  AudioComponentDescription desc = {kAudioUnitType_Output,
++                                    kAudioUnitSubType_DefaultOutput,
++                                    kAudioUnitManufacturer_Apple, 0, 0};
++  AudioStreamBasicDescription format = {
++      .mSampleRate = a->rate,
++      .mFormatID = kAudioFormatLinearPCM,
++      .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
++      .mBytesPerPacket = 4 * a->channels,
++      .mFramesPerPacket = 1,
++      .mBytesPerFrame = 4 * a->channels,
++      .mChannelsPerFrame = a->channels,
++      .mBitsPerChannel = 32,
++  };
++  AudioComponent component = AudioComponentFindNext(0, &desc);
++  if (!component)
++    return -1;
++  if ((err = AudioComponentInstanceNew(component, &a->unit))) {
++    LOGF("can't open the audio device: %d", (int)err);
++    return -1;
++  }
++  if ((err = AudioUnitSetProperty(a->unit, kAudioUnitProperty_StreamFormat,
++                                  kAudioUnitScope_Input, 0, &format,
++                                  sizeof(format))) ||
++      (err = AudioUnitSetProperty(a->unit, kAudioUnitProperty_SetRenderCallback,
++                                  kAudioUnitScope_Input, 0, &cb, sizeof(cb))) ||
++      (err = AudioUnitInitialize(a->unit))) {
++    LOGF("can't set up the audio device: %d", (int)err);
++    AudioComponentInstanceDispose(a->unit);
++    return -1;
++  }
++  return 0;
++}
++
++static void CloseDevice(struct Audio *a) {
++  AudioOutputUnitStop(a->unit);
++  AudioUnitUninitialize(a->unit);
++  AudioComponentInstanceDispose(a->unit);
++}
++
++static int PauseDevice(struct Audio *a, bool paused) {
++  OSStatus err =
++      paused ? AudioOutputUnitStop(a->unit) : AudioOutputUnitStart(a->unit);
++  if (err)
++    LOGF("can't %s the audio device: %d", paused ? "stop" : "start", (int)err);
++  return err ? -1 : 0;
++}
++
++static i64 DeviceLatency(struct Audio *a) {
++  Float64 seconds = 0;
++  AudioDeviceID device = 0;
++  UInt32 size, latency = 0, buffer = 0;
++  AudioObjectPropertyAddress address = {kAudioDevicePropertyLatency,
++                                        kAudioDevicePropertyScopeOutput,
++                                        kAudioObjectPropertyElementMaster};
++  size = sizeof(device);
++  if (AudioUnitGetProperty(a->unit, kAudioOutputUnitProperty_CurrentDevice,
++                           kAudioUnitScope_Global, 0, &device, &size))
++    return 20000;
++  size = sizeof(latency);
++  AudioObjectGetPropertyData(device, &address, 0, 0, &size, &latency);
++  address.mSelector = kAudioDevicePropertyBufferFrameSize;
++  size = sizeof(buffer);
++  AudioObjectGetPropertyData(device, &address, 0, 0, &size, &buffer);
++  address.mSelector = kAudioDevicePropertyNominalSampleRate;
++  address.mScope = kAudioObjectPropertyScopeGlobal;
++  size = sizeof(seconds);
++  if (AudioObjectGetPropertyData(device, &address, 0, 0, &size, &seconds) ||
++      seconds < 1)
++    return 20000;
++  return (latency + buffer) * 1e6 / seconds;
++}
++
++#else
++
++// There's no sound elsewhere, only a device that takes samples in real time.
++static void *DeviceThread(void *arg) {
++  struct Audio *a = (struct Audio *)arg;
++  float *block = (float *)malloc(256 * 4 * a->channels);
++  u64 next = 0, frames = 0;
++  float peak = 0;
++  int i;
++  while (!atomic_load(&a->stop)) {
++    usleep(256 * 1000000ull / a->rate);
++    if (atomic_load(&a->idle))
++      continue;
++    Render(a, block, 256);
++    for (i = 0; i < 256 * a->channels; ++i)
++      peak = MAX(peak, fabsf(block[i]));
++    if ((frames += 256) >= next) {
++      LOGF("audio: %d Hz, %d channels, %.1fs, peak %.3f, %lu samples queued",
++           a->rate, a->channels, (double)frames / a->rate, peak,
++           (unsigned long)(atomic_load(&a->wrote) - Position(a)));
++      next = frames + 5 * a->rate;
++      peak = 0;
++    }
++  }
++  free(block);
++  return 0;
++}
++
++static int OpenDevice(struct Audio *a) {
++  int err;
++  sigset_t all, old;
++  atomic_store(&a->idle, true);
++  sigfillset(&all);
++  pthread_sigmask(SIG_SETMASK, &all, &old);
++  err = pthread_create(&a->thread, 0, DeviceThread, a);
++  pthread_sigmask(SIG_SETMASK, &old, 0);
++  return err ? -1 : 0;
++}
++
++static void CloseDevice(struct Audio *a) {
++  atomic_store(&a->stop, true);
++  pthread_join(a->thread, 0);
++}
++
++static int PauseDevice(struct Audio *a, bool paused) {
++  atomic_store(&a->idle, paused);
++  return 0;
++}
++
++static i64 DeviceLatency(struct Audio *a) {
++  return 256 * 1000000ll / a->rate;
++}
++
++#endif
++
++static i64 AudioOpen(i64 rate, i64 channels) {
++  int i;
++  struct Audio *a;
++  if (rate < 1000 || rate > 384000 || channels < 1 || channels > 32)
++    return einval();
++  for (i = 0; i < STREAMS && g_streams[i];)
++    ++i;
++  if (i == STREAMS)
++    return enomem();
++  if (!(a = (struct Audio *)calloc(1, sizeof(*a))))
++    return enomem();
++  a->rate = rate;
++  a->channels = channels;
++  a->paused = true;
++  a->gain = 1;
++  atomic_store(&a->volume, 1000000);
++  if (OpenDevice(a) == -1) {
++    free(a);
++    errno = EIO;
++    return -1;
++  }
++  g_streams[i] = a;
++  return i;
++}
++
++static i64 AudioWrite(struct Machine *m, struct Audio *a, i64 addr, i64 size) {
++  u64 wrote = atomic_load_explicit(&a->wrote, memory_order_relaxed);
++  u64 room = RING - (wrote - atomic_load_explicit(&a->played,
++                                                  memory_order_acquire));
++  u32 n, start = wrote & (RING - 1);
++  if (size < 0)
++    return einval();
++  n = MIN(room, (u64)size / 4);
++  n -= n % a->channels;
++  if (CopyFromUserRead(m, a->ring + start, addr, MIN(n, RING - start) * 4) ==
++      -1)
++    return -1;
++  if (n > RING - start &&
++      CopyFromUserRead(m, a->ring, addr + (RING - start) * 4,
++                       (n - (RING - start)) * 4) == -1)
++    return -1;
++  atomic_store_explicit(&a->wrote, wrote + n, memory_order_release);
++  return (i64)n * 4;
++}
++
++i64 SysAudio(struct Machine *m, i32 op, i64 x, i64 y, i64 z) {
++  i64 rc = 0;
++  struct Audio *a = 0;
++  pthread_mutex_lock(&g_lock);
++  if (op == AUDIO_OPEN) {
++    rc = AudioOpen(x, y);
++  } else if (x < 0 || x >= STREAMS || !(a = g_streams[x])) {
++    rc = ebadf();
++  } else {
++    switch (op) {
++      case AUDIO_CLOSE:
++        CloseDevice(a);
++        g_streams[x] = 0;
++        free(a);
++        break;
++      case AUDIO_WRITE:
++        rc = AudioWrite(m, a, y, z);
++        break;
++      case AUDIO_QUEUED:
++        rc = (atomic_load(&a->wrote) - Position(a)) * 4;
++        break;
++      case AUDIO_LATENCY:
++        rc = DeviceLatency(a);
++        break;
++      case AUDIO_PAUSE:
++        if (a->paused != !!y && !(rc = PauseDevice(a, !!y)))
++          a->paused = !!y;
++        if (rc)
++          errno = EIO;
++        break;
++      case AUDIO_FLUSH:
++        atomic_store_explicit(&a->flushed, atomic_load(&a->wrote),
++                              memory_order_release);
++        break;
++      case AUDIO_VOLUME:
++        atomic_store(&a->volume, MAX(0, MIN(y, 4000000)));
++        break;
++      default:
++        rc = einval();
++        break;
++    }
++  }
++  pthread_mutex_unlock(&g_lock);
++  return rc;
++}
+diff --git a/blink/audio.h b/blink/audio.h
+new file mode 100644
+index 0000000..47d8ccc
+--- /dev/null
++++ b/blink/audio.h
+@@ -0,0 +1,20 @@
++#ifndef BLINK_AUDIO_H_
++#define BLINK_AUDIO_H_
++#include "machine.h"
++#include "types.h"
++
++// A system call that Linux doesn't have, for the guest's libpulse stand-in.
++#define SYS_AUDIO 0xB1A
++
++#define AUDIO_OPEN    0  // (rate, channels) -> handle
++#define AUDIO_CLOSE   1  // (handle)
++#define AUDIO_WRITE   2  // (handle, floats, bytes) -> bytes accepted
++#define AUDIO_QUEUED  3  // (handle) -> bytes not played yet
++#define AUDIO_LATENCY 4  // (handle) -> microseconds until taken bytes are heard
++#define AUDIO_PAUSE   5  // (handle, paused)
++#define AUDIO_FLUSH   6  // (handle)
++#define AUDIO_VOLUME  7  // (handle, millionths)
++
++i64 SysAudio(struct Machine *, i32, i64, i64, i64);
++
++#endif /* BLINK_AUDIO_H_ */
+diff --git a/blink/blink.c b/blink/blink.c
+index dac31ca..4b58099 100644
+--- a/blink/blink.c
++++ b/blink/blink.c
+@@ -43,6 +43,7 @@
+ #include "map.h"
+ #include "overlays.h"
+ #include "pml4t.h"
++#include "recent.h"
+ #include "signal.h"
+ #include "sigwinch.h"
+ #include "stats.h"
+@@ -436,6 +437,7 @@ int main(int argc, char *argv[]) {
+   }
+ #endif
+   HandleSigs();
++  InitRecent();
+   InitBus();
+   if (!Commandv(argv[optind_], g_pathbuf, sizeof(g_pathbuf))) {
+     WriteErrorString(argv[0]);
+diff --git a/blink/close.c b/blink/close.c
+index 93f91bb..0870193 100644
+--- a/blink/close.c
++++ b/blink/close.c
+@@ -26,6 +26,7 @@
+ #include "dll.h"
+ #include "errno.h"
+ #include "fds.h"
++#include "linuxfd.h"
+ #include "log.h"
+ #include "machine.h"
+ #include "syscall.h"
+@@ -35,6 +36,7 @@
+ static int CloseFd(struct Fd *fd) {
+   int rc;
+   unassert(fd->cb);
++  LinuxFdClosed(fd->fildes);
+   if (fd->dirstream) {
+     rc = VfsClosedir(fd->dirstream);
+   } else {
+diff --git a/blink/cmpxchg.c b/blink/cmpxchg.c
+index 52fa35f..c7daede 100644
+--- a/blink/cmpxchg.c
++++ b/blink/cmpxchg.c
+@@ -31,12 +31,14 @@ void OpCmpxchgEbAlGb(P) {
+   u8 *p = GetModrmRegisterBytePointerWrite1(A);
+   u8 *q = ByteRexrReg(m, rde);
+   u8 ax = atomic_load_explicit((_Atomic(u8) *)m->ax, memory_order_relaxed);
+-  atomic_compare_exchange_strong_explicit(
++  u8 old = ax;
++  bool didit = atomic_compare_exchange_strong_explicit(
+       (_Atomic(u8) *)p, &ax,
+       atomic_load_explicit((_Atomic(u8) *)q, memory_order_relaxed),
+       memory_order_acq_rel, memory_order_acquire);
+-  Sub8(m, Get8(m->ax), Little8(ax));
+-  atomic_store_explicit((_Atomic(u8) *)m->ax, ax, memory_order_relaxed);
++  Sub8(m, Little8(old), Little8(ax));
++  if (!didit)  // p can be %al itself
++    atomic_store_explicit((_Atomic(u8) *)m->ax, ax, memory_order_relaxed);
+ }
+ 
+ static void LockCmpxchgMem32(struct Machine *m, u64 rde, u8 *p) {
+diff --git a/blink/deps.c b/blink/deps.c
+index 66e7085..57de09e 100644
+--- a/blink/deps.c
++++ b/blink/deps.c
+@@ -33,6 +33,10 @@ static bool IsConditionalJump(u64 rde) {
+          (0x180 <= op && op <= 0x18F);    // Jcc Jvds
+ }
+ 
++static bool IsShiftByCl(u64 rde) {
++  return Mopcode(rde) == 0x0D2 || Mopcode(rde) == 0x0D3;
++}
++
+ static int CrawlFlags(struct Machine *m,  //
+                       i64 pc,             //
+                       int myflags,        //
+@@ -54,7 +58,9 @@ static int CrawlFlags(struct Machine *m,  //
+                DescribeCpuFlags(deps));
+     }
+     need |= deps & myflags;
+-    if (!(myflags &= ~GetFlagClobbers(m->xedd->op.rde))) {
++    if (!(myflags &= ~(IsShiftByCl(m->xedd->op.rde)
++                           ? 0  // flags are preserved if cl is zero
++                           : GetFlagClobbers(m->xedd->op.rde)))) {
+       return need;
+     } else if (!--*look) {
+       WriteCod("/\tgiving up on speculation\n");
+diff --git a/blink/hostpoll.c b/blink/hostpoll.c
+new file mode 100644
+index 0000000..072a47e
+--- /dev/null
++++ b/blink/hostpoll.c
+@@ -0,0 +1,46 @@
++// Makes poll() treat sockets like linux does.
++#include "hostpoll.h"
++
++#include <errno.h>
++#include <sys/socket.h>
++
++#include "vfs.h"
++
++#if defined(__APPLE__) || defined(SIM_MAVERICKS)
++// Once the other side won't send any more, xnu says that there's a hangup,
++// and doesn't mention that it's still possible to write.  To linux it's a
++// hangup only after both directions were shut down, which also counts as
++// writable, as writing wouldn't block.  And xnu invents urgent data then.
++// Returns whether only the other side was shut down.
++bool FixPoll(struct pollfd *p) {
++  bool half = false;
++  int type, err = errno;
++  struct pollfd out;
++  socklen_t len = sizeof(type);
++  if (!(p->revents & POLLHUP) || (p->revents & POLLNVAL))
++    return false;
++  if (getsockopt(p->fd, SOL_SOCKET, SO_TYPE, &type, &len)) {
++    errno = err;
++    return false;
++  }
++  p->revents &= ~POLLPRI;
++  p->revents |= p->events & POLLIN;
++  out.fd = p->fd;
++  out.events = POLLOUT;
++  out.revents = 0;
++  if (poll(&out, 1, 0) != 1)
++    out.revents = 0;
++  if (out.revents & (POLLOUT | POLLHUP | POLLERR))
++    p->revents |= p->events & POLLOUT;
++  if (!(out.revents & (POLLHUP | POLLERR))) {
++    p->revents &= ~POLLHUP;
++    half = true;
++  }
++  errno = err;
++  return half;
++}
++#else
++bool FixPoll(struct pollfd *p) {
++  return false;
++}
++#endif
+diff --git a/blink/hostpoll.h b/blink/hostpoll.h
+new file mode 100644
+index 0000000..4498eb5
+--- /dev/null
++++ b/blink/hostpoll.h
+@@ -0,0 +1,6 @@
++#ifndef BLINK_HOSTPOLL_H_
++#define BLINK_HOSTPOLL_H_
++#include <poll.h>
++#include <stdbool.h>
++bool FixPoll(struct pollfd *);
++#endif
+diff --git a/blink/ioctl.c b/blink/ioctl.c
+index c23bf39..ffbd7a6 100644
+--- a/blink/ioctl.c
++++ b/blink/ioctl.c
+@@ -26,6 +26,7 @@
+ #include <sys/socket.h>
+ #include <termios.h>
+ #include <unistd.h>
++#include "linuxfd.h"
+ #include "assert.h"
+ #include "builtin.h"
+ #include "endian.h"
+@@ -210,13 +211,52 @@ static int IoctlSiocgifaddr(struct Machine *m, int systemfd, i64 ifreq_addr,
+   return 0;
+ }
+ 
++static int IoctlSiocgifindex(struct Machine *m, i64 ifreq_addr) {
++  unsigned index;
++  u8 ifreq[40] = {0};
++  if (CopyFromUserRead(m, ifreq, ifreq_addr, 16) == -1)
++    return -1;
++  ifreq[15] = 0;
++  if (!(index = if_nametoindex((char *)ifreq))) {
++    errno = ENODEV;
++    return -1;
++  }
++  Write32(ifreq + 16, index);
++  return CopyToUserWrite(m, ifreq_addr + 16, ifreq + 16, 4);
++}
++
++static int IoctlSiocgifname(struct Machine *m, i64 ifreq_addr) {
++  u8 index[4];
++  char name[MAX(IF_NAMESIZE, 16)] = {0};
++  if (CopyFromUserRead(m, index, ifreq_addr + 16, 4) == -1)
++    return -1;
++  if (!if_indextoname(Read32(index), name)) {
++    errno = ENODEV;
++    return -1;
++  }
++  name[15] = 0;
++  return CopyToUserWrite(m, ifreq_addr, name, 16);
++}
++
+ #endif /* HAVE_SIOCGIFCONF */
+ 
+-static int IoctlFionbio(struct Machine *m, int fildes) {
++static int IoctlFionbio(struct Machine *m, int fildes, i64 addr) {
+   int oflags;
++  struct Fd *fd;
++  const u8 *p;
++  if (!(p = (const u8 *)SchlepR(m, addr, 4)))
++    return -1;
+   if ((oflags = GetOflags(m, fildes)) == -1)
+     return -1;
+-  return VfsFcntl(fildes, F_SETFL, (oflags & SETFL_FLAGS) | O_NDELAY);
++  // the argument says whether to turn it on or off
++  oflags = (oflags & ~O_NDELAY) | (Read32(p) ? O_NDELAY : 0);
++  if (VfsFcntl(fildes, F_SETFL, oflags & SETFL_FLAGS) == -1)
++    return -1;
++  LOCK(&m->system->fds.lock);
++  if ((fd = GetFd(&m->system->fds, fildes)))
++    fd->oflags = oflags;
++  UNLOCK(&m->system->fds.lock);
++  return 0;
+ }
+ 
+ static int IoctlFioclex(struct Machine *m, int fildes) {
+@@ -358,7 +398,7 @@ int SysIoctl(struct Machine *m, int fildes, u64 request, i64 addr) {
+       return IoctlTiocspgrp(m, fildes, addr);
+ #ifndef DISABLE_NONPOSIX
+     case FIONBIO_LINUX:
+-      return IoctlFionbio(m, fildes);
++      return IoctlFionbio(m, fildes, addr);
+     case FIOCLEX_LINUX:
+       return IoctlFioclex(m, fildes);
+     case FIONCLEX_LINUX:
+@@ -417,6 +457,10 @@ int SysIoctl(struct Machine *m, int fildes, u64 request, i64 addr) {
+       return IoctlSiocgifaddr(m, fildes, addr, SIOCGIFNETMASK);
+     case SIOCGIFBRDADDR_LINUX:
+       return IoctlSiocgifaddr(m, fildes, addr, SIOCGIFBRDADDR);
++    case 0x8910:  // SIOCGIFNAME
++      return IoctlSiocgifname(m, addr);
++    case SIOCGIFINDEX_LINUX:
++      return IoctlSiocgifindex(m, addr);
+     case SIOCGIFDSTADDR_LINUX:
+       return IoctlSiocgifaddr(m, fildes, addr, SIOCGIFDSTADDR);
+ #endif /* DISABLE_NONPOSIX */
+diff --git a/blink/jit.c b/blink/jit.c
+index 94d3ae3..969c254 100644
+--- a/blink/jit.c
++++ b/blink/jit.c
+@@ -38,6 +38,7 @@
+ #include "macros.h"
+ #include "map.h"
+ #include "memcpy.h"
++#include "recent.h"
+ #include "stats.h"
+ #include "thread.h"
+ #include "tsan.h"
+@@ -771,6 +772,15 @@ static void MapJitMemory(void) {
+   uintptr_t a, b;
+   a = ROUNDUP((uintptr_t)g_code, FLAG_pagesize);
+   b = ROUNDDOWN((uintptr_t)g_code + kJitMemorySize, FLAG_pagesize);
++#ifdef __x86_64__
++  // intel macs have no such rule, so there's no need to leave a hole
++  got = Mmap((void *)a, b - a, PROT_READ | PROT_WRITE | PROT_EXEC,
++             MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS_, -1, 0, "jit");
++  if (got == (void *)a) {
++    g_jit.jitmapped = true;
++    return;
++  }
++#endif
+   if (Munmap((void *)a, b - a)) {
+     LOGF("failed to munmap() jit memory: %s", DescribeHostErrno(errno));
+     return;
+@@ -1345,6 +1355,7 @@ static void ForceJitBlocksToRetire(struct Jit *jit) {
+   struct JitBlock *jb;
+   unsigned n, pgen, kgen;
+   JIT_LOGF("retiring jit blocks to avoid oom");
++  atomic_fetch_add_explicit(&g_retires, 1, memory_order_relaxed);
+   ClearJitJumps(jit);
+   pgen = BeginUpdate(&jit->pagegen);
+   for (e = dll_first(jit->agedblocks); e; e = e2) {
+diff --git a/blink/linuxfd.c b/blink/linuxfd.c
+new file mode 100644
+index 0000000..e59af8f
+--- /dev/null
++++ b/blink/linuxfd.c
+@@ -0,0 +1,888 @@
++#include "linuxfd.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <ifaddrs.h>
++#include <net/if.h>
++#include <netinet/in.h>
++#include <poll.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/uio.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "assert.h"
++#include "endian.h"
++#include "errno.h"
++#include "fds.h"
++#include "hostpoll.h"
++#include "linux.h"
++#include "log.h"
++#include "macros.h"
++#include "recent.h"
++#include "syscall.h"
++#include "thread.h"
++#include "timespec.h"
++#include "xlat.h"
++
++#define NEVER       INT64_MAX
++#define MAX_SLICE   100
++#define NONBLOCK_LX 0x800
++#define CLOEXEC_LX  0x80000
++
++enum Kind { kEventfd, kTimerfd, kEpoll, kNetlink };
++
++struct Watch {
++  struct Watch *next;
++  int fd;
++  bool disabled;
++  u32 events;
++  u32 seen;  // already reported, for edge triggering
++  bool half;  // the other side has shut down
++  u8 data[8];
++};
++
++// The guest gets one end of a socket pair.  Something is readable from it
++// whenever the emulated object is.
++struct LinuxFd {
++  struct LinuxFd *next;
++  enum Kind kind;
++  int fd;
++  int peer;
++  bool signaled;
++  bool semaphore;
++  u64 count;
++  int clock;
++  i64 deadline;
++  i64 interval;
++  int waiters;
++  struct Watch *watches;
++};
++
++static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_timers = PTHREAD_COND_INITIALIZER;
++static bool g_hastimerthread;
++static struct LinuxFd *g_fds;  // never freed, as threads may still use them
++
++static struct LinuxFd *Find(int fd) {
++  struct LinuxFd *f;
++  for (f = g_fds; f; f = f->next) {
++    if (f->fd == fd)
++      return f;
++  }
++  return 0;
++}
++
++static struct LinuxFd *FindKind(int fd, enum Kind kind) {
++  struct LinuxFd *f = Find(fd);
++  if (f && f->kind == kind)
++    return f;
++  errno = EINVAL;
++  return 0;
++}
++
++static void Signal(struct LinuxFd *f) {
++  if (!f->signaled && write(f->peer, "!", 1) == 1)
++    f->signaled = true;
++}
++
++static void Unsignal(struct LinuxFd *f) {
++  char c;
++  if (f->signaled && recv(f->fd, &c, 1, MSG_DONTWAIT) == 1)
++    f->signaled = false;
++}
++
++static i64 GetClock(int linuxclock) {
++  clockid_t clock;
++  struct timespec ts;
++  if (XlatClock(linuxclock, &clock) == -1 || clock_gettime(clock, &ts))
++    return 0;
++  return (i64)ts.tv_sec * 1000000000 + ts.tv_nsec;
++}
++
++static int LinuxFdClose(int fd) {
++  struct LinuxFd *f, **p;
++  pthread_mutex_lock(&g_lock);
++  for (p = &g_fds; (f = *p); p = &f->next) {
++    if (f->fd == fd) {
++      close(f->peer);
++      f->fd = f->peer = -1;
++      *p = f->next;
++      break;
++    }
++  }
++  pthread_mutex_unlock(&g_lock);
++  return close(fd);
++}
++
++static ssize_t CounterReadv(int fd, const struct iovec *iov, int n) {
++  int i;
++  u64 value;
++  size_t j, k;
++  u8 buf[8];
++  struct LinuxFd *f;
++  struct pollfd pfd;
++  for (i = 0, k = 0; i < n; ++i)
++    k += iov[i].iov_len;
++  if (k < 8) {
++    errno = EINVAL;
++    return -1;
++  }
++  for (;;) {
++    pthread_mutex_lock(&g_lock);
++    if (!(f = Find(fd))) {
++      pthread_mutex_unlock(&g_lock);
++      errno = EBADF;
++      return -1;
++    }
++    if (f->count) {
++      value = f->semaphore ? 1 : f->count;
++      if (!(f->count -= value))
++        Unsignal(f);
++      pthread_mutex_unlock(&g_lock);
++      Write64(buf, value);
++      for (i = 0, k = 0; k < 8; ++i) {
++        for (j = 0; j < iov[i].iov_len && k < 8; ++j)
++          ((u8 *)iov[i].iov_base)[j] = buf[k++];
++      }
++      return 8;
++    }
++    pthread_mutex_unlock(&g_lock);
++    if (fcntl(fd, F_GETFL) & O_NONBLOCK) {
++      errno = EAGAIN;
++      return -1;
++    }
++    pfd.fd = fd;
++    pfd.events = POLLIN;
++    if (poll(&pfd, 1, -1) == -1)
++      return -1;
++  }
++}
++
++static ssize_t CounterWritev(int fd, const struct iovec *iov, int n) {
++  int rc = -1;
++  u64 value;
++  struct LinuxFd *f;
++  if (n < 1 || iov[0].iov_len < 8) {
++    errno = EINVAL;
++    return -1;
++  }
++  value = Read64((const u8 *)iov[0].iov_base);
++  pthread_mutex_lock(&g_lock);
++  if (!(f = Find(fd)) || f->kind != kEventfd || value == UINT64_MAX) {
++    errno = EINVAL;
++  } else if (f->count + value < f->count || f->count + value == UINT64_MAX) {
++    errno = EAGAIN;
++  } else {
++    if ((f->count += value))
++      Signal(f);
++    rc = 8;
++  }
++  pthread_mutex_unlock(&g_lock);
++  return rc;
++}
++
++static struct FdCb g_cb;
++
++static int NewLinuxFd(struct Machine *m, enum Kind kind, int type,
++                      bool cloexec, bool nonblock, struct LinuxFd **out) {
++  int sv[2];
++  int size = 65536;
++  struct Fd *fd;
++  struct LinuxFd *f;
++  if (!(f = (struct LinuxFd *)calloc(1, sizeof(*f)))) {
++    errno = ENOMEM;
++    return -1;
++  }
++  if (socketpair(AF_UNIX, type, 0, sv) == -1) {
++    free(f);
++    return -1;
++  }
++  setsockopt(sv[0], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
++  setsockopt(sv[1], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
++  fcntl(sv[1], F_SETFD, FD_CLOEXEC);
++  fcntl(sv[1], F_SETFL, O_NONBLOCK);
++  if (cloexec)
++    fcntl(sv[0], F_SETFD, FD_CLOEXEC);
++  if (nonblock)
++    fcntl(sv[0], F_SETFL, O_NONBLOCK);
++  f->kind = kind;
++  f->fd = sv[0];
++  f->peer = sv[1];
++  f->deadline = NEVER;
++  LOCK(&m->system->fds.lock);
++  pthread_mutex_lock(&g_lock);
++  f->next = g_fds;
++  g_fds = f;
++  g_cb = kFdCbHost;
++  g_cb.close = LinuxFdClose;
++  g_cb.readv = CounterReadv;
++  g_cb.writev = CounterWritev;
++  pthread_mutex_unlock(&g_lock);
++  fd = AddFd(&m->system->fds, sv[0],
++             O_RDWR | (cloexec ? O_CLOEXEC : 0) | (nonblock ? O_NONBLOCK : 0));
++  unassert(fd);
++  fd->socktype = type;
++  fd->cb = &g_cb;
++  UNLOCK(&m->system->fds.lock);
++  if (out)
++    *out = f;
++  return sv[0];
++}
++
++////////////////////////////////////////////////////////////////////////////////
++// eventfd
++
++int SysEventfd2(struct Machine *m, u32 count, i32 flags) {
++  int fd;
++  struct LinuxFd *f;
++  if (flags & ~(EVENTFD_SEMAPHORE_LINUX | NONBLOCK_LX | CLOEXEC_LX))
++    return einval();
++  if ((fd = NewLinuxFd(m, kEventfd, SOCK_STREAM, !!(flags & CLOEXEC_LX),
++                       !!(flags & NONBLOCK_LX), &f)) != -1) {
++    pthread_mutex_lock(&g_lock);
++    f->semaphore = !!(flags & EVENTFD_SEMAPHORE_LINUX);
++    if ((f->count = count))
++      Signal(f);
++    pthread_mutex_unlock(&g_lock);
++  }
++  return fd;
++}
++
++int SysEventfd(struct Machine *m, u32 count) {
++  return SysEventfd2(m, count, 0);
++}
++
++////////////////////////////////////////////////////////////////////////////////
++// timerfd
++
++static void *TimerThread(void *arg) {
++  struct LinuxFd *f;
++  struct timespec ts;
++  i64 now, wait, left;
++  pthread_mutex_lock(&g_lock);
++  for (;;) {
++    wait = 1000000000;
++    for (f = g_fds; f; f = f->next) {
++      if (f->kind != kTimerfd || f->deadline == NEVER)
++        continue;
++      now = GetClock(f->clock);
++      if (f->deadline <= now) {
++        if (f->interval) {
++          left = (now - f->deadline) / f->interval + 1;
++          f->count += left;
++          f->deadline += left * f->interval;
++        } else {
++          f->count += 1;
++          f->deadline = NEVER;
++        }
++        Signal(f);
++      }
++      if (f->deadline != NEVER)
++        wait = MIN(wait, f->deadline - now);
++    }
++    ts = GetTime();
++    wait += ts.tv_nsec;
++    ts.tv_sec += wait / 1000000000;
++    ts.tv_nsec = wait % 1000000000;
++    pthread_cond_timedwait(&g_timers, &g_lock, &ts);
++  }
++  return 0;
++}
++
++int SysTimerfdCreate(struct Machine *m, i32 clock, i32 flags) {
++  int fd;
++  pthread_t th;
++  clockid_t host;
++  sigset_t block, old;
++  struct LinuxFd *f;
++  if (flags & ~(NONBLOCK_LX | CLOEXEC_LX))
++    return einval();
++  if (clock == 7)  // CLOCK_BOOTTIME
++    clock = CLOCK_MONOTONIC_LINUX;
++  if (XlatClock(clock, &host) == -1)
++    return -1;
++  if ((fd = NewLinuxFd(m, kTimerfd, SOCK_STREAM, !!(flags & CLOEXEC_LX),
++                       !!(flags & NONBLOCK_LX), &f)) != -1) {
++    pthread_mutex_lock(&g_lock);
++    f->clock = clock;
++    if (!g_hastimerthread) {
++      sigfillset(&block);
++      pthread_sigmask(SIG_SETMASK, &block, &old);
++      if (!pthread_create(&th, 0, TimerThread, 0)) {
++        pthread_detach(th);
++        g_hastimerthread = true;
++      }
++      pthread_sigmask(SIG_SETMASK, &old, 0);
++    }
++    pthread_mutex_unlock(&g_lock);
++  }
++  return fd;
++}
++
++static void GetTimer(struct LinuxFd *f, u8 out[32]) {
++  i64 left = 0;
++  if (f->deadline != NEVER)
++    left = MAX(1, f->deadline - GetClock(f->clock));
++  Write64(out, f->interval / 1000000000);
++  Write64(out + 8, f->interval % 1000000000);
++  Write64(out + 16, left / 1000000000);
++  Write64(out + 24, left % 1000000000);
++}
++
++int SysTimerfdSettime(struct Machine *m, i32 fd, i32 flags, i64 newaddr,
++                      i64 oldaddr) {
++  i64 value;
++  struct LinuxFd *f;
++  u8 in[32], out[32];
++  if (CopyFromUserRead(m, in, newaddr, sizeof(in)) == -1)
++    return -1;
++  if (Read64(in + 8) > 999999999 || Read64(in + 24) > 999999999 ||
++      Read64(in) > INT64_MAX / 1000000000 - 1 ||
++      Read64(in + 16) > INT64_MAX / 1000000000 - 1)
++    return einval();
++  value = Read64(in + 16) * 1000000000 + Read64(in + 24);
++  pthread_mutex_lock(&g_lock);
++  if (!(f = FindKind(fd, kTimerfd))) {
++    pthread_mutex_unlock(&g_lock);
++    return -1;
++  }
++  GetTimer(f, out);
++  f->count = 0;
++  Unsignal(f);
++  f->interval = Read64(in) * 1000000000 + Read64(in + 8);
++  if (!value) {
++    f->deadline = NEVER;
++  } else if (flags & TIMERFD_ABSTIME_LINUX) {
++    f->deadline = value;
++  } else {
++    f->deadline = GetClock(f->clock) + value;
++  }
++  pthread_cond_signal(&g_timers);
++  pthread_mutex_unlock(&g_lock);
++  if (oldaddr)
++    return CopyToUserWrite(m, oldaddr, out, sizeof(out));
++  return 0;
++}
++
++int SysTimerfdGettime(struct Machine *m, i32 fd, i64 addr) {
++  u8 out[32];
++  struct LinuxFd *f;
++  pthread_mutex_lock(&g_lock);
++  if ((f = FindKind(fd, kTimerfd)))
++    GetTimer(f, out);
++  pthread_mutex_unlock(&g_lock);
++  return f ? CopyToUserWrite(m, addr, out, sizeof(out)) : -1;
++}
++
++////////////////////////////////////////////////////////////////////////////////
++// epoll
++
++#define ALWAYS (EPOLLERR_LINUX | EPOLLHUP_LINUX)
++
++int SysEpollCreate1(struct Machine *m, i32 flags) {
++  if (flags & ~CLOEXEC_LX)
++    return einval();
++  return NewLinuxFd(m, kEpoll, SOCK_STREAM, !!flags, false, 0);
++}
++
++int SysEpollCreate(struct Machine *m, i32 size) {
++  return size > 0 ? SysEpollCreate1(m, 0) : einval();
++}
++
++static void Rescan(struct LinuxFd *f) {
++  if (f->waiters)
++    Signal(f);
++}
++
++int SysEpollCtl(struct Machine *m, i32 epfd, i32 op, i32 fd, i64 addr) {
++  int rc = -1;
++  struct stat st;
++  struct LinuxFd *f;
++  struct Watch *w, **p;
++  struct epoll_event_linux ev;
++  if (op != EPOLL_CTL_DEL_LINUX &&
++      CopyFromUserRead(m, &ev, addr, sizeof(ev)) == -1)
++    return -1;
++  if (fd == epfd)
++    return einval();
++  if (fstat(fd, &st) == -1)
++    return -1;
++  if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
++    errno = EPERM;
++    return -1;
++  }
++  pthread_mutex_lock(&g_lock);
++  if (!(f = FindKind(epfd, kEpoll)))
++    goto Finished;
++  for (p = &f->watches; (w = *p) && w->fd != fd;)
++    p = &w->next;
++  switch (op) {
++    case EPOLL_CTL_ADD_LINUX:
++      if (w) {
++        errno = EEXIST;
++        goto Finished;
++      }
++      if (!(w = (struct Watch *)calloc(1, sizeof(*w)))) {
++        errno = ENOMEM;
++        goto Finished;
++      }
++      w->fd = fd;
++      w->next = f->watches;
++      f->watches = w;
++      break;
++    case EPOLL_CTL_MOD_LINUX:
++    case EPOLL_CTL_DEL_LINUX:
++      if (!w) {
++        errno = ENOENT;
++        goto Finished;
++      }
++      break;
++    default:
++      errno = EINVAL;
++      goto Finished;
++  }
++  if (op == EPOLL_CTL_DEL_LINUX) {
++    *p = w->next;
++    free(w);
++  } else {
++    w->events = Read32(ev.events);
++    memcpy(w->data, ev.data, 8);
++    w->seen = 0;
++    w->disabled = false;
++    Rescan(f);
++  }
++  rc = 0;
++Finished:
++  pthread_mutex_unlock(&g_lock);
++  return rc;
++}
++
++#if defined(__APPLE__) || defined(SIM_MAVERICKS)
++static bool IsListening(int fd) {
++  int yes = 0, err = errno;
++  socklen_t len = sizeof(yes);
++  if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &yes, &len))
++    yes = 0;
++  errno = err;
++  return yes;
++}
++#endif
++
++static int GetPollEvents(struct Watch *w) {
++  int res = 0;
++  u32 want = w->events & ~w->seen;
++  // whether there's a hangup can't be told while there's data that has been
++  // reported already, and waiting for POLLIN would spin until it gets read
++  if (w->seen & EPOLLIN_LINUX) {
++    want &= ~(EPOLLIN_LINUX | EPOLLRDNORM_LINUX | EPOLLRDHUP_LINUX);
++#if defined(__APPLE__) || defined(SIM_MAVERICKS)
++    // xnu has urgent data once the other side shuts down, or if there are
++    // connections to accept
++    if (IsListening(w->fd))
++      want &= ~EPOLLPRI_LINUX;
++    else
++      want |= EPOLLPRI_LINUX;
++#endif
++  }
++  if (want & (EPOLLIN_LINUX | EPOLLRDNORM_LINUX | EPOLLRDHUP_LINUX))
++    res |= POLLIN;
++  if (want & (EPOLLOUT_LINUX | EPOLLWRNORM_LINUX))
++    res |= POLLOUT;
++  if ((want & EPOLLPRI_LINUX) && !w->half)
++    res |= POLLPRI;
++  return res;
++}
++
++static u32 GetEpollEvents(struct Watch *w, int revents, bool recheck) {
++  char c;
++  u32 seen, res = 0;
++  struct pollfd pfd;
++  if (revents & POLLIN) {
++    res |= EPOLLIN_LINUX | EPOLLRDNORM_LINUX;
++    if ((w->events & EPOLLRDHUP_LINUX) &&
++        (w->half || !recv(w->fd, &c, 1, MSG_PEEK | MSG_DONTWAIT)))
++      res |= EPOLLRDHUP_LINUX;
++  }
++  if (revents & POLLOUT)
++    res |= EPOLLOUT_LINUX | EPOLLWRNORM_LINUX;
++  if (revents & POLLPRI)
++    res |= EPOLLPRI_LINUX;
++  if (revents & (POLLERR | POLLNVAL))
++    res |= EPOLLERR_LINUX;
++  if (revents & POLLHUP)
++    res |= EPOLLHUP_LINUX;
++  res &= w->events | ALWAYS;
++  if ((w->events & EPOLLET_LINUX) && !recheck) {
++    if (!(res &= ~w->seen))
++      return 0;
++    // something is new, which means that linux reports all there is
++    seen = w->seen;
++    w->seen = 0;
++    pfd.fd = w->fd;
++    pfd.events = GetPollEvents(w);
++    pfd.revents = 0;
++    if (poll(&pfd, 1, 0) == 1 && (w->half |= FixPoll(&pfd), pfd.revents))
++      res |= GetEpollEvents(w, pfd.revents, true);
++    w->seen = seen | res;
++  }
++  if (res && !recheck && (w->events & EPOLLONESHOT_LINUX))
++    w->disabled = true;
++  return res;
++}
++
++int SysEpollPwait(struct Machine *m, i32 epfd, i64 addr, i32 max, i32 timeout,
++                  i64 maskaddr, u64 masksize) {
++  u8 mask[8];
++  u32 events;
++  int i, n, rc, ms;
++  u64 oldmask = 0;
++  struct Watch *w;
++  struct LinuxFd *f;
++  struct pollfd *pfds;
++  struct epoll_event_linux *out;
++  int idle = 0;
++  struct timespec now, wait, deadline;
++  if (max <= 0)
++    return einval();
++  max = MIN(max, 1024);
++  if (maskaddr) {
++    if (masksize != 8)
++      return einval();
++    if (CopyFromUserRead(m, mask, maskaddr, 8) == -1)
++      return -1;
++  }
++  if (!IsValidMemory(m, addr, max * sizeof(*out), PROT_WRITE)) {
++    errno = EFAULT;
++    return -1;
++  }
++  if (!(out = (struct epoll_event_linux *)calloc(max, sizeof(*out)))) {
++    errno = ENOMEM;
++    return -1;
++  }
++  deadline = timeout < 0 ? GetMaxTime()
++                         : AddTime(GetTime(), FromMilliseconds(timeout));
++  if (maskaddr) {
++    oldmask = m->sigmask;
++    m->sigmask = Read64(mask);
++  }
++  for (;;) {
++    if (CheckInterrupt(m, false)) {
++      rc = -1;
++      break;
++    }
++    pthread_mutex_lock(&g_lock);
++    if (!(f = FindKind(epfd, kEpoll))) {
++      pthread_mutex_unlock(&g_lock);
++      rc = -1;
++      break;
++    }
++    for (n = 1, w = f->watches; w; w = w->next)
++      ++n;
++    if (!(pfds = (struct pollfd *)calloc(n, sizeof(*pfds)))) {
++      pthread_mutex_unlock(&g_lock);
++      errno = ENOMEM;
++      rc = -1;
++      break;
++    }
++    pfds[0].fd = f->fd;
++    pfds[0].events = POLLIN;
++    for (n = 1, w = f->watches; w; w = w->next) {
++      if (w->disabled || (w->seen & ALWAYS))
++        continue;
++      pfds[n].events = GetPollEvents(w);
++      if (!pfds[n].events && (w->events & EPOLLET_LINUX))
++        continue;
++      pfds[n++].fd = w->fd;
++    }
++    ++f->waiters;
++    pthread_mutex_unlock(&g_lock);
++    now = GetTime();
++    ms = 0;
++    if (CompareTime(now, deadline) < 0) {
++      // round up, so we don't spin during the last millisecond
++      ms = MAX_SLICE;
++      if (CompareTime(SubtractTime(deadline, now),
++                      FromMilliseconds(MAX_SLICE)) < 0)
++        ms = ConvertTimeToInt(ToMilliseconds(SubtractTime(deadline, now))) + 1;
++    }
++    rc = poll(pfds, n, ms);
++    pthread_mutex_lock(&g_lock);
++    --f->waiters;
++    if (rc > 0) {
++      if (pfds[0].revents)
++        Unsignal(f);
++      rc = 0;
++      for (i = 1; i < n && rc < max; ++i) {
++        if (!pfds[i].revents)
++          continue;
++        for (w = f->watches; w && w->fd != pfds[i].fd;)
++          w = w->next;
++        if (!w || w->disabled)
++          continue;
++        if (FixPoll(pfds + i)) {
++          // from now on this can't be used to wait for urgent data
++          if (!w->half)
++            w->seen &= ~(EPOLLIN_LINUX | EPOLLRDNORM_LINUX | EPOLLRDHUP_LINUX);
++          w->half = true;
++          pfds[i].revents |= POLLIN;
++        }
++        if ((events = GetEpollEvents(w, pfds[i].revents, false))) {
++          Write32(out[rc].events, events);
++          memcpy(out[rc].data, w->data, 8);
++          Note(" %d:%x>%x", w->fd, w->events, events);
++          ++rc;
++        }
++      }
++    } else if (rc == -1 && errno == EINTR) {
++      rc = 0;
++    }
++    pthread_mutex_unlock(&g_lock);
++    idle = CompareTime(SubtractTime(GetTime(), now), FromMilliseconds(1)) < 0
++               ? idle + 1
++               : 0;
++    free(pfds);
++    if (!rc && ms && idle > 3) {
++      // the system says that there's something, which isn't new to the guest
++      wait = FromMilliseconds(1);
++      nanosleep(&wait, 0);
++    }
++    if (rc || CompareTime(GetTime(), deadline) >= 0)
++      break;
++  }
++  if (maskaddr)
++    m->sigmask = oldmask;
++  if (rc > 0)
++    CopyToUserWrite(m, addr, out, rc * sizeof(*out));
++  free(out);
++  return rc;
++}
++
++int SysEpollWait(struct Machine *m, i32 epfd, i64 addr, i32 max, i32 timeout) {
++  return SysEpollPwait(m, epfd, addr, max, timeout, 0, 8);
++}
++
++// The guest did something that may have used up what was reported.
++void LinuxFdTouched(int fd, bool in, bool out) {
++  u32 bits;
++  struct Watch *w;
++  struct LinuxFd *f;
++  bits = ALWAYS;
++  if (in)
++    bits |= EPOLLIN_LINUX | EPOLLRDNORM_LINUX | EPOLLRDHUP_LINUX |
++            EPOLLPRI_LINUX;
++  if (out)
++    bits |= EPOLLOUT_LINUX | EPOLLWRNORM_LINUX;
++  pthread_mutex_lock(&g_lock);
++  for (f = g_fds; f; f = f->next) {
++    for (w = f->watches; w; w = w->next) {
++      if (w->fd == fd && (w->seen & bits)) {
++        w->seen &= ~bits;
++        Rescan(f);
++      }
++    }
++  }
++  pthread_mutex_unlock(&g_lock);
++}
++
++void LinuxFdClosed(int fd) {
++  struct LinuxFd *f;
++  struct Watch *w, **p;
++  pthread_mutex_lock(&g_lock);
++  for (f = g_fds; f; f = f->next) {
++    for (p = &f->watches; (w = *p);) {
++      if (w->fd == fd) {
++        *p = w->next;
++        free(w);
++      } else {
++        p = &w->next;
++      }
++    }
++  }
++  pthread_mutex_unlock(&g_lock);
++}
++
++////////////////////////////////////////////////////////////////////////////////
++// netlink, just enough to list network interfaces
++
++struct Reply {
++  int fd;
++  u32 seq;
++  u32 pid;
++  size_t n;
++  size_t start;
++  u8 p[1800];
++};
++
++int NetlinkSocket(struct Machine *m, bool cloexec, bool nonblock) {
++  return NewLinuxFd(m, kNetlink, SOCK_DGRAM, cloexec, nonblock, 0);
++}
++
++bool IsNetlink(int fd) {
++  bool res;
++  struct LinuxFd *f;
++  pthread_mutex_lock(&g_lock);
++  res = (f = Find(fd)) && f->kind == kNetlink;
++  pthread_mutex_unlock(&g_lock);
++  return res;
++}
++
++int NetlinkStoreName(struct Machine *m, i64 addr, i64 sizeaddr, u32 pid) {
++  u8 name[12] = {AF_NETLINK_LINUX}, size[4];
++  if (!addr || !sizeaddr)
++    return 0;
++  if (CopyFromUserRead(m, size, sizeaddr, 4) == -1)
++    return -1;
++  Write32(name + 4, pid);
++  if (CopyToUserWrite(m, addr, name, MIN(sizeof(name), Read32(size))) == -1)
++    return -1;
++  Write32(size, sizeof(name));
++  return CopyToUserWrite(m, sizeaddr, size, 4);
++}
++
++static void Flush(struct Reply *r) {
++  if (r->n && send(r->fd, r->p, r->n, 0) == -1)
++    LOGF("netlink reply was lost: %s", strerror(errno));
++  r->n = 0;
++}
++
++static u8 *Begin(struct Reply *r, int type, int size) {
++  u8 *p;
++  if (r->n + 256 > sizeof(r->p))
++    Flush(r);
++  r->start = r->n;
++  p = r->p + r->n;
++  memset(p, 0, 256);
++  Write16(p + 4, type);
++  Write16(p + 6, 2);  // NLM_F_MULTI
++  Write32(p + 8, r->seq);
++  Write32(p + 12, r->pid);
++  r->n += 16 + size;
++  return p + 16;
++}
++
++static void Attribute(struct Reply *r, int type, const void *data, int size) {
++  u8 *p = r->p + r->n;
++  Write16(p, 4 + size);
++  Write16(p + 2, type);
++  memcpy(p + 4, data, size);
++  r->n += ROUNDUP(4 + size, 4);
++}
++
++static void End(struct Reply *r) {
++  Write32(r->p + r->start, r->n - r->start);
++}
++
++static void ReplyLinks(struct Reply *r, struct ifaddrs *list) {
++  u8 *p;
++  u32 flags;
++  struct ifaddrs *i, *j;
++  for (i = list; i; i = i->ifa_next) {
++    for (j = list; j != i && strcmp(j->ifa_name, i->ifa_name);)
++      j = j->ifa_next;
++    if (j != i || strlen(i->ifa_name) > 15)
++      continue;
++    flags = i->ifa_flags & 0x1df;  // these are the same everywhere
++    if (i->ifa_flags & IFF_MULTICAST)
++      flags |= 0x1000;
++    p = Begin(r, 16, 16);  // RTM_NEWLINK
++    Write16(p + 2, i->ifa_flags & IFF_LOOPBACK ? 772 : 1);
++    Write32(p + 4, if_nametoindex(i->ifa_name));
++    Write32(p + 8, flags);
++    Attribute(r, 3, i->ifa_name, strlen(i->ifa_name) + 1);
++    End(r);
++  }
++}
++
++static void ReplyAddresses(struct Reply *r, struct ifaddrs *list, int family) {
++  u8 *p, ip[16];
++  int i, size, prefix;
++  const u8 *mask;
++  struct ifaddrs *a;
++  for (a = list; a; a = a->ifa_next) {
++    if (!a->ifa_addr || strlen(a->ifa_name) > 15)
++      continue;
++    if (a->ifa_addr->sa_family == AF_INET) {
++      size = 4;
++      memcpy(ip, &((struct sockaddr_in *)a->ifa_addr)->sin_addr, size);
++      mask = a->ifa_netmask
++                 ? (u8 *)&((struct sockaddr_in *)a->ifa_netmask)->sin_addr
++                 : 0;
++    } else if (a->ifa_addr->sa_family == AF_INET6) {
++      size = 16;
++      memcpy(ip, &((struct sockaddr_in6 *)a->ifa_addr)->sin6_addr, size);
++      if (ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80)
++        ip[2] = ip[3] = 0;  // the bsds keep the interface index here
++      mask = a->ifa_netmask
++                 ? (u8 *)&((struct sockaddr_in6 *)a->ifa_netmask)->sin6_addr
++                 : 0;
++    } else {
++      continue;
++    }
++    if (family && family != (size == 4 ? AF_INET_LINUX : AF_INET6_LINUX))
++      continue;
++    for (prefix = 0, i = 0; i < size * 8; ++i) {
++      if (!mask || (mask[i / 8] >> (7 - i % 8)) & 1)
++        ++prefix;
++    }
++    p = Begin(r, 20, 8);  // RTM_NEWADDR
++    p[0] = size == 4 ? AF_INET_LINUX : AF_INET6_LINUX;
++    p[1] = prefix;
++    p[2] = 0x80;  // IFA_F_PERMANENT
++    p[3] = a->ifa_flags & IFF_LOOPBACK ? 254 : 0;
++    Write32(p + 4, if_nametoindex(a->ifa_name));
++    Attribute(r, 1, ip, size);
++    if (size == 4) {
++      Attribute(r, 2, ip, size);
++      if ((a->ifa_flags & IFF_BROADCAST) && a->ifa_broadaddr)
++        Attribute(r, 4, &((struct sockaddr_in *)a->ifa_broadaddr)->sin_addr, 4);
++      Attribute(r, 3, a->ifa_name, strlen(a->ifa_name) + 1);
++    }
++    End(r);
++  }
++}
++
++i64 NetlinkSend(struct Machine *m, i32 fd, i64 addr, u64 size) {
++  int type;
++  u8 req[17] = {0};
++  struct Reply r;
++  struct LinuxFd *f;
++  struct ifaddrs *list;
++  if (size < 16)
++    return einval();
++  if (CopyFromUserRead(m, req, addr, MIN(size, sizeof(req))) == -1)
++    return -1;
++  memset(&r, 0, sizeof(r));
++  type = Read16(req + 4);
++  r.seq = Read32(req + 8);
++  r.pid = m->system->pid;
++  pthread_mutex_lock(&g_lock);
++  r.fd = (f = FindKind(fd, kNetlink)) ? f->peer : -1;
++  pthread_mutex_unlock(&g_lock);
++  if (r.fd == -1)
++    return -1;
++  if (type != 18 && type != 22) {  // RTM_GETLINK, RTM_GETADDR
++    LOGF("unsupported netlink request %d", type);
++    errno = EOPNOTSUPP;
++    return -1;
++  }
++  if (getifaddrs(&list) == -1)
++    return -1;
++  if (type == 18) {
++    ReplyLinks(&r, list);
++  } else {
++    ReplyAddresses(&r, list, req[16]);
++  }
++  freeifaddrs(list);
++  Flush(&r);
++  Begin(&r, 3, 4);  // NLMSG_DONE
++  End(&r);
++  Flush(&r);
++  return size;
++}
+diff --git a/blink/linuxfd.h b/blink/linuxfd.h
+new file mode 100644
+index 0000000..93ff3e0
+--- /dev/null
++++ b/blink/linuxfd.h
+@@ -0,0 +1,44 @@
++#ifndef BLINK_LINUXFD_H_
++#define BLINK_LINUXFD_H_
++#include <stdbool.h>
++#include "machine.h"
++#include "types.h"
++
++// Linux file descriptors that other systems lack, built from POSIX parts.
++
++#define SIOCGIFINDEX_LINUX        0x8933
++#define EVENTFD_SEMAPHORE_LINUX   1
++#define TIMERFD_ABSTIME_LINUX     1
++#define FUTEX_WAKE_BITSET_LINUX   10
++#define IP_MULTICAST_IF_LINUX     32
++#define IP_MULTICAST_TTL_LINUX    33
++#define IP_MULTICAST_LOOP_LINUX   34
++#define IP_ADD_MEMBERSHIP_LINUX   35
++#define IP_DROP_MEMBERSHIP_LINUX  36
++#define IPV6_MULTICAST_IF_LINUX   17
++#define IPV6_MULTICAST_HOPS_LINUX 18
++#define IPV6_MULTICAST_LOOP_LINUX 19
++#define IPV6_JOIN_GROUP_LINUX     20
++#define IPV6_LEAVE_GROUP_LINUX    21
++#define IPV6_V6ONLY_LINUX         26
++
++int SysEventfd2(struct Machine *, u32, i32);
++int SysEventfd(struct Machine *, u32);
++int SysTimerfdCreate(struct Machine *, i32, i32);
++int SysTimerfdSettime(struct Machine *, i32, i32, i64, i64);
++int SysTimerfdGettime(struct Machine *, i32, i64);
++int SysEpollCreate1(struct Machine *, i32);
++int SysEpollCreate(struct Machine *, i32);
++int SysEpollCtl(struct Machine *, i32, i32, i32, i64);
++int SysEpollWait(struct Machine *, i32, i64, i32, i32);
++int SysEpollPwait(struct Machine *, i32, i64, i32, i32, i64, u64);
++
++int NetlinkSocket(struct Machine *, bool, bool);
++bool IsNetlink(int);
++i64 NetlinkSend(struct Machine *, i32, i64, u64);
++int NetlinkStoreName(struct Machine *, i64, i64, u32);
++
++void LinuxFdTouched(int, bool, bool);
++void LinuxFdClosed(int);
++
++#endif /* BLINK_LINUXFD_H_ */
+diff --git a/blink/log.c b/blink/log.c
+index a080ece..f7a6f68 100644
+--- a/blink/log.c
++++ b/blink/log.c
+@@ -27,6 +27,7 @@
+ #include <time.h>
+ #include <unistd.h>
+ #include "assert.h"
++#include "atomic.h"
+ #include "fspath.h"
+ #include "machine.h"
+ #include "macros.h"
+@@ -47,6 +48,7 @@ static struct Log {
+   pthread_once_t_ once;
+   int level;
+   int fd;
++  _Atomic(unsigned) lines;
+   char *path;
+ } g_log = {
+     PTHREAD_ONCE_INIT_,
+@@ -141,7 +143,10 @@ static void Log(const char *file, int line, const char *fmt, va_list va,
+     b[n - 3] = '.';
+     b[n - 4] = '.';
+   }
+-  if (g_log.fd != -1) {
++  // something that fails in a loop must not fill up the disk
++  if (g_log.fd != -1 &&
++      atomic_fetch_add_explicit(&g_log.lines, 1, memory_order_relaxed) <
++          20000) {
+     WriteError(g_log.fd, b, n);
+   }
+   if (FLAG_alsologtostderr || (!FLAG_nologstderr && level <= g_log.level)) {
+diff --git a/blink/machine.c b/blink/machine.c
+index 3e35e22..713b7b8 100644
+--- a/blink/machine.c
++++ b/blink/machine.c
+@@ -1072,9 +1072,9 @@ static u64 AluTzcnt32(u64 x, struct Machine *m) {
+ static u64 AluTzcnt16(u64 x, struct Machine *m) {
+   return AluTzcnt(x, m, 16);
+ }
+-static u64 AluBsf(u64 x, struct Machine *m) {
++static u64 AluBsf(u64 x, struct Machine *m, u64 old) {
+   m->flags = SetFlag(m->flags, FLAGS_ZF, !x);
+-  return x ? bsf(x) : 0;
++  return x ? bsf(x) : old;
+ }
+ 
+ // lzcnt (f3 0f bd) counts from the top of the operand, unlike bsr
+@@ -1093,9 +1093,9 @@ static u64 AluLzcnt32(u64 x, struct Machine *m) {
+ static u64 AluLzcnt16(u64 x, struct Machine *m) {
+   return AluLzcnt(x, m, 16);
+ }
+-static u64 AluBsr(u64 x, struct Machine *m) {
++static u64 AluBsr(u64 x, struct Machine *m, u64 old) {
+   m->flags = SetFlag(m->flags, FLAGS_ZF, !x);
+-  return x ? bsr(x) : 0;
++  return x ? bsr(x) : old;
+ }
+ 
+ static void Bitscan(P, u64 op(u64, struct Machine *)) {
+@@ -1113,6 +1113,28 @@ static void Bitscan(P, u64 op(u64, struct Machine *)) {
+   }
+ }
+ 
++// bsf and bsr leave the destination alone when the source is zero, which
++// is something that newer compilers take advantage of
++static void Bitscan2(P, u64 op(u64, struct Machine *, u64)) {
++  u8 *reg = RegRexrReg(m, rde);
++  WriteRegister(
++      rde, reg,
++      op(ReadMemory(rde, GetModrmRegisterWordPointerReadOszRexw(A)), m,
++         ReadRegister(rde, reg)));
++  if (IsMakingPath(m)) {
++    Jitter(A,
++           "wA"     // res0 = GetReg[force16+bit](RexrReg)
++           "r0s1="  // sav1 = res0
++           "wB"     // res0 = GetRegOrMem[force16+bit](RexbRm)
++           "s1a2="  // arg2 = sav1
++           "s0a1="  // arg1 = sav0
++           "t"      // arg0 = res0
++           "c"      // call function (op)
++           "r0wC",  // PutReg[force16+bit](RexrReg, res0)
++           op);
++  }
++}
++
+ static void OpBsf(P) {
+   u64 (*op)(u64, struct Machine *);
+   if (Rep(rde) == 3) {
+@@ -1124,7 +1146,8 @@ static void OpBsf(P) {
+       op = AluTzcnt16;
+     }
+   } else {
+-    op = AluBsf;
++    Bitscan2(A, AluBsf);
++    return;
+   }
+   Bitscan(A, op);
+ }
+@@ -1140,7 +1163,8 @@ static void OpBsr(P) {
+       op = AluLzcnt16;
+     }
+   } else {
+-    op = AluBsr;
++    Bitscan2(A, AluBsr);
++    return;
+   }
+   Bitscan(A, op);
+ }
+diff --git a/blink/map.c b/blink/map.c
+index 84f87ec..76c47dc 100644
+--- a/blink/map.c
++++ b/blink/map.c
+@@ -23,6 +23,10 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#ifdef __APPLE__
++#include <mach/mach.h>
++#include <mach/mach_vm.h>
++#endif
+ #include "assert.h"
+ #include "bitscan.h"
+ #include "bus.h"
+@@ -59,6 +63,27 @@ static void *PortableMmap(void *addr,     //
+                           int fd,         //
+                           off_t offset) {
+   void *res;
++#ifdef __APPLE__
++  // xnu takes the address as a hint, which some versions ignore even if
++  // it's free, e.g. 10.9 when it's in the first hole of the address space.
++  // so claim the address first, which fails if there's something already
++  if (addr && !(flags & MAP_FIXED)) {
++    mach_vm_address_t want = (uintptr_t)addr;
++    mach_vm_size_t size = ROUNDUP(length, FLAG_pagesize);
++    if (mach_vm_allocate(mach_task_self(), &want, size, VM_FLAGS_FIXED) !=
++        KERN_SUCCESS) {
++      errno = EEXIST;
++      return MAP_FAILED;
++    }
++    res = VfsMmap(addr, length, prot, flags | MAP_FIXED, fd, offset);
++    if (res == MAP_FAILED) {
++      int err = errno;
++      mach_vm_deallocate(mach_task_self(), want, size);
++      errno = err;
++    }
++    return res;
++  }
++#endif
+ #ifdef HAVE_MAP_ANONYMOUS
+   res = VfsMmap(addr, length, prot, flags, fd, offset);
+ #else
+diff --git a/blink/mavericks.c b/blink/mavericks.c
+new file mode 100644
+index 0000000..1778300
+--- /dev/null
++++ b/blink/mavericks.c
+@@ -0,0 +1,236 @@
++// Functions that OS X only got after 10.9, or that are broken there.  They
++// replace the ones in libSystem, on newer versions of the system as well.
++#if defined(__APPLE__) && defined(__x86_64__)
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <mach/mach.h>
++#include <mach/mach_time.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/resource.h>
++#include <sys/stat.h>
++#include <sys/sysctl.h>
++#include <sys/time.h>
++#include <time.h>
++#include <unistd.h>
++
++#define NANOS 1000000000ull
++
++static int FromMicros(struct timeval tv, struct timespec *ts) {
++  ts->tv_sec = tv.tv_sec;
++  ts->tv_nsec = tv.tv_usec * 1000;
++  return 0;
++}
++
++int clock_gettime(clockid_t clock, struct timespec *ts) {
++  struct timeval now, boot;
++  switch ((int)clock) {
++    case 0:  // CLOCK_REALTIME
++      gettimeofday(&now, 0);
++      return FromMicros(now, ts);
++    case 4:    // CLOCK_MONOTONIC_RAW
++    case 6: {  // CLOCK_MONOTONIC
++      int name[2] = {CTL_KERN, KERN_BOOTTIME};
++      size_t size = sizeof(boot);
++      gettimeofday(&now, 0);
++      if (sysctl(name, 2, &boot, &size, 0, 0) == -1)
++        return -1;
++      timersub(&now, &boot, &now);
++      return FromMicros(now, ts);
++    }
++    case 5:    // CLOCK_MONOTONIC_RAW_APPROX
++    case 8:    // CLOCK_UPTIME_RAW
++    case 9: {  // CLOCK_UPTIME_RAW_APPROX
++      mach_timebase_info_data_t base;
++      unsigned __int128 t;
++      mach_timebase_info(&base);
++      t = (unsigned __int128)mach_absolute_time() * base.numer / base.denom;
++      ts->tv_sec = t / NANOS;
++      ts->tv_nsec = t % NANOS;
++      return 0;
++    }
++    case 12: {  // CLOCK_PROCESS_CPUTIME_ID
++      struct rusage ru;
++      if (getrusage(RUSAGE_SELF, &ru) == -1)
++        return -1;
++      timeradd(&ru.ru_utime, &ru.ru_stime, &now);
++      return FromMicros(now, ts);
++    }
++    case 16: {  // CLOCK_THREAD_CPUTIME_ID
++      thread_basic_info_data_t info;
++      mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
++      mach_port_t self = mach_thread_self();
++      kern_return_t kr =
++          thread_info(self, THREAD_BASIC_INFO, (thread_info_t)&info, &count);
++      mach_port_deallocate(mach_task_self(), self);
++      if (kr != KERN_SUCCESS)
++        break;
++      now.tv_sec = info.user_time.seconds + info.system_time.seconds;
++      now.tv_usec = info.user_time.microseconds + info.system_time.microseconds;
++      if (now.tv_usec >= 1000000) {
++        now.tv_usec -= 1000000;
++        now.tv_sec += 1;
++      }
++      return FromMicros(now, ts);
++    }
++    default:
++      break;
++  }
++  errno = EINVAL;
++  return -1;
++}
++
++int clock_getres(clockid_t clock, struct timespec *ts) {
++  struct timespec unused;
++  if (clock_gettime(clock, &unused) == -1)
++    return -1;
++  if (ts) {
++    ts->tv_sec = 0;
++    ts->tv_nsec = clock == 5 || clock == 8 || clock == 9 ? 1 : 1000;
++  }
++  return 0;
++}
++
++// The next ones go through the path of the directory, so unlike the originals
++// they aren't safe against someone moving directories at the same time.
++
++static const char *At(int dir, const char *name, char buf[PATH_MAX]) {
++  size_t n;
++  if (dir == AT_FDCWD || name[0] == '/')
++    return name;
++  if (fcntl(dir, F_GETPATH, buf) == -1)
++    return 0;
++  n = strlen(buf);
++  if (n + strlen(name) + 2 > PATH_MAX) {
++    errno = ENAMETOOLONG;
++    return 0;
++  }
++  buf[n] = '/';
++  strcpy(buf + n + 1, name);
++  return buf;
++}
++
++#define AT(call)                 \
++  char buf[PATH_MAX];            \
++  const char *p;                 \
++  if (!(p = At(dir, name, buf))) \
++    return -1;                   \
++  return call
++
++int openat(int dir, const char *name, int flags, ...) {
++  va_list va;
++  int mode;
++  va_start(va, flags);
++  mode = flags & O_CREAT ? va_arg(va, int) : 0;
++  va_end(va);
++  AT(open(p, flags, mode));
++}
++
++int fstatat(int dir, const char *name, struct stat *st, int flags) {
++  AT(flags & AT_SYMLINK_NOFOLLOW ? lstat(p, st) : stat(p, st));
++}
++
++int faccessat(int dir, const char *name, int mode, int flags) {
++  AT(access(p, mode));
++}
++
++int unlinkat(int dir, const char *name, int flags) {
++  AT(flags & AT_REMOVEDIR ? rmdir(p) : unlink(p));
++}
++
++int mkdirat(int dir, const char *name, mode_t mode) {
++  AT(mkdir(p, mode));
++}
++
++int fchmodat(int dir, const char *name, mode_t mode, int flags) {
++  AT(flags & AT_SYMLINK_NOFOLLOW ? lchmod(p, mode) : chmod(p, mode));
++}
++
++int fchownat(int dir, const char *name, uid_t uid, gid_t gid, int flags) {
++  AT(flags & AT_SYMLINK_NOFOLLOW ? lchown(p, uid, gid) : chown(p, uid, gid));
++}
++
++int symlinkat(const char *target, int dir, const char *name) {
++  AT(symlink(target, p));
++}
++
++ssize_t readlinkat(int dir, const char *name, char *out, size_t size) {
++  AT(readlink(p, out, size));
++}
++
++int renameat(int dir, const char *name, int dir2, const char *name2) {
++  char buf2[PATH_MAX];
++  const char *p2;
++  if (!(p2 = At(dir2, name2, buf2)))
++    return -1;
++  AT(rename(p, p2));
++}
++
++int linkat(int dir, const char *name, int dir2, const char *name2, int flags) {
++  char buf2[PATH_MAX];
++  const char *p2;
++  if (!(p2 = At(dir2, name2, buf2)))
++    return -1;
++  AT(link(p, p2));
++}
++
++// UTIME_NOW and UTIME_OMIT are -1 and -2 in <sys/stat.h>.
++static int ToTimevals(const struct timespec ts[2], const struct stat *st,
++                      struct timeval tv[2]) {
++  int i;
++  struct timespec old[2] = {st->st_atimespec, st->st_mtimespec};
++  for (i = 0; i < 2; ++i) {
++    if (!ts || ts[i].tv_nsec == -1) {
++      gettimeofday(&tv[i], 0);
++    } else if (ts[i].tv_nsec == -2) {
++      TIMESPEC_TO_TIMEVAL(&tv[i], &old[i]);
++    } else if (ts[i].tv_nsec < 0 || ts[i].tv_nsec >= (long)NANOS) {
++      errno = EINVAL;
++      return -1;
++    } else {
++      TIMESPEC_TO_TIMEVAL(&tv[i], &ts[i]);
++    }
++  }
++  return 0;
++}
++
++int futimens(int fd, const struct timespec ts[2]) {
++  struct stat st;
++  struct timeval tv[2];
++  if (fstat(fd, &st) == -1 || ToTimevals(ts, &st, tv) == -1)
++    return -1;
++  return futimes(fd, tv);
++}
++
++int utimensat(int dir, const char *name, const struct timespec ts[2],
++              int flags) {
++  struct stat st;
++  struct timeval tv[2];
++  if (fstatat(dir, name, &st, flags) == -1 || ToTimevals(ts, &st, tv) == -1)
++    return -1;
++  AT(flags & AT_SYMLINK_NOFOLLOW ? lutimes(p, tv) : utimes(p, tv));
++}
++
++DIR *fdopendir(int fd) {
++  DIR *dir;
++  int err, opened;
++  char buf[PATH_MAX];
++  if (fcntl(fd, F_GETPATH, buf) == -1 || !(dir = opendir(buf)))
++    return 0;
++  // the stream has to own fd, and callers go on using that number
++  opened = dirfd(dir);
++  if (dup2(opened, fd) == -1) {
++    err = errno;
++    closedir(dir);
++    errno = err;
++    return 0;
++  }
++  fcntl(fd, F_SETFD, FD_CLOEXEC);
++  close(opened);
++  dir->__dd_fd = fd;
++  return dir;
++}
++#endif
+diff --git a/blink/recent.c b/blink/recent.c
+new file mode 100644
+index 0000000..40759fd
+--- /dev/null
++++ b/blink/recent.c
+@@ -0,0 +1,238 @@
++// Remembers the latest system calls, and writes a summary to the log upon
++// SIGINFO, or when the guest keeps a processor busy.  Has numbers only, never what the guest reads or writes.
++#include "recent.h"
++
++#include <errno.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdarg.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/resource.h>
++#ifdef __APPLE__
++#include <mach/mach.h>
++#endif
++
++#include "log.h"
++#include "macros.h"
++#include "timespec.h"
++
++#ifndef SIGINFO
++#define SIGINFO SIGPWR
++#endif
++
++#define RECENT 4096  // must be a power of two
++#define TOP    12
++#define LAST   14
++
++struct Call {
++  i64 when;
++  int tid, number, err;
++  u64 args[4];
++  i64 rc;
++  char note[NOTE_SIZE];
++};
++
++_Thread_local char g_note[NOTE_SIZE];
++_Atomic(unsigned) g_clocks;
++_Atomic(unsigned) g_faults;
++_Atomic(unsigned) g_retires;
++static _Atomic(bool) g_wanted;
++static struct Call g_calls[RECENT];
++static struct Call g_copy[RECENT];
++static u16 g_count[RECENT];
++static _Atomic(unsigned) g_next;
++static struct System *_Atomic g_system;
++
++void Note(const char *fmt, ...) {
++  va_list va;
++  size_t n = strlen(g_note);
++  va_start(va, fmt);
++  vsnprintf(g_note + n, sizeof(g_note) - n, fmt, va);
++  va_end(va);
++}
++
++void Remember(struct Machine *m, int number, u64 a, u64 b, u64 c, u64 d, i64 rc,
++              int err) {
++  struct Call *x = g_calls + (atomic_fetch_add_explicit(
++                                  &g_next, 1, memory_order_relaxed) &
++                              (RECENT - 1));
++  struct timespec now = GetTime();
++  x->when = (i64)now.tv_sec * 1000000 + now.tv_nsec / 1000;
++  x->tid = m->tid;
++  atomic_store_explicit(&g_system, m->system, memory_order_relaxed);
++  x->number = number;
++  x->args[0] = a;
++  x->args[1] = b;
++  x->args[2] = c;
++  x->args[3] = d;
++  x->rc = rc;
++  x->err = rc == -1 ? err : 0;
++  memcpy(x->note, g_note, sizeof(x->note));
++}
++
++static bool IsSame(const struct Call *x, const struct Call *y) {
++  return x->tid == y->tid && x->number == y->number &&
++         x->args[0] == y->args[0] && x->rc == y->rc && x->err == y->err &&
++         !strcmp(x->note, y->note);
++}
++
++static void Print(const struct Call *x, i64 since) {
++  LOGF("recent: %+.6fs tid %d call %#x(%#lx, %#lx, %#lx, %#lx) = %ld err %d%s",
++       (x->when - since) / 1e6, x->tid, x->number, (long)x->args[0],
++       (long)x->args[1], (long)x->args[2], (long)x->args[3], (long)x->rc,
++       x->err, x->note);
++}
++
++static double GetCpu(struct Machine *m) {
++#ifdef __APPLE__
++  thread_basic_info_data_t info;
++  mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
++  if (m->hasthread &&
++      !thread_info(pthread_mach_thread_np(m->thread), THREAD_BASIC_INFO,
++                   (thread_info_t)&info, &count))
++    return info.user_time.seconds + info.system_time.seconds +
++           (info.user_time.microseconds + info.system_time.microseconds) / 1e6;
++#endif
++  return 0;
++}
++
++static double GetTotalCpu(double *sys) {
++  struct rusage ru;
++  getrusage(RUSAGE_SELF, &ru);
++  *sys = ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6;
++  return *sys + ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6;
++}
++
++// Where the threads are, as addresses in the programs that the guest loaded.
++static void PrintThreads(struct System *s, bool all) {
++  int i, k;
++  i64 ip;
++  char buf[400];
++  struct Dll *e;
++  struct FileMap *fm;
++  struct Machine *m;
++  static struct {
++    int tid;
++    bool sys;
++    double cpu;
++    i64 ip;
++  } t[48];
++  if (pthread_mutex_trylock(&s->machines_lock))
++    return;
++  for (k = 0, e = dll_first(s->machines); e && k < 48;
++       e = dll_next(s->machines, e)) {
++    m = MACHINE_CONTAINER(e);
++    if (!all && m->insyscall)
++      continue;
++    t[k].tid = m->tid;
++    t[k].sys = m->insyscall;
++    t[k].cpu = GetCpu(m);
++    t[k++].ip = m->ip;
++  }
++  pthread_mutex_unlock(&s->machines_lock);
++  for (buf[0] = i = 0; i < k; ++i) {
++    size_t n = strlen(buf);
++    const char *name = "?";
++    ip = t[i].ip;
++    if (!pthread_mutex_trylock(&s->mmap_lock)) {
++      if ((fm = GetFileMap(s, ip)) && fm->path) {
++        name = strrchr(fm->path, '/') ? strrchr(fm->path, '/') + 1 : fm->path;
++        ip = ip - fm->virt + MAX(0, fm->offset);
++      }
++      snprintf(buf + n, sizeof(buf) - n, " %d%s %.2fs %.12s %#lx", t[i].tid,
++               t[i].sys ? " sys" : "", t[i].cpu, name, (long)ip);
++      pthread_mutex_unlock(&s->mmap_lock);
++    }
++    if (strlen(buf) > 200 || i == k - 1) {
++      LOGF("recent: at%s", buf);
++      buf[0] = 0;
++    }
++  }
++}
++
++static void Report(void) {
++  int err = errno;
++  struct System *s = atomic_load(&g_system);
++  double cpu, sys;
++  unsigned i, j, best, n, next = atomic_load(&g_next);
++  struct timespec now = GetTime();
++  i64 since = (i64)now.tv_sec * 1000000 + now.tv_nsec / 1000;
++  static struct timespec pause = {0, 7000000};
++  n = next < RECENT ? next : RECENT;
++  for (i = 0; i < n; ++i)
++    g_copy[i] = g_calls[(next - n + i) & (RECENT - 1)];
++  memset(g_count, 0, sizeof(g_count));
++  for (i = 0; i < n; ++i) {
++    for (j = 0; j < i && !(g_count[j] && IsSame(g_copy + j, g_copy + i));)
++      ++j;
++    ++g_count[j];
++  }
++  for (i = 0; i < TOP; ++i) {
++    for (best = 0, j = 1; j < n; ++j) {
++      if (g_count[j] > g_count[best])
++        best = j;
++    }
++    if (!g_count[best])
++      break;
++    LOGF("recent: %u times:", g_count[best]);
++    Print(g_copy + best, since);
++    g_count[best] = 0;
++  }
++  LOGF("recent: the last ones in order:");
++  for (i = n > LAST ? n - LAST : 0; i < n; ++i)
++    Print(g_copy + i, since);
++  cpu = GetTotalCpu(&sys);
++  LOGF("recent: %.2fs cpu, %.2fs of it system, %u calls, %u clocks, %u faults, "
++       "%u retires; the last %u calls were within %.6fs",
++       cpu, sys, next, atomic_load(&g_clocks), atomic_load(&g_faults),
++       atomic_load(&g_retires), n, n ? (since - g_copy[0].when) / 1e6 : 0);
++  if (s) {
++    PrintThreads(s, true);
++    for (i = 0; i < 12; ++i) {
++      nanosleep(&pause, 0);
++      PrintThreads(s, false);
++    }
++  }
++  errno = err;
++}
++
++static void OnSigInfo(int sig) {
++  atomic_store(&g_wanted, true);
++}
++
++// Reports when asked to, and when the guest has been busy for a while.
++static void *Watch(void *arg) {
++  int busy = 0, reports = 0;
++  double cpu, sys, last = 0;
++  struct timespec second = {1, 0};
++  for (;;) {
++    nanosleep(&second, 0);
++    cpu = GetTotalCpu(&sys);
++    busy = cpu - last > .7 ? busy + 1 : 0;
++    last = cpu;
++    if (atomic_exchange(&g_wanted, false) || (busy == 6 && reports < 4)) {
++      ++reports;
++      busy = 0;
++      Report();
++    }
++  }
++  return 0;
++}
++
++void InitRecent(void) {
++  pthread_t thread;
++  sigset_t all, old;
++  struct sigaction sa;
++  memset(&sa, 0, sizeof(sa));
++  sa.sa_handler = OnSigInfo;
++  sa.sa_flags = SA_RESTART;
++  sigemptyset(&sa.sa_mask);
++  sigaction(SIGINFO, &sa, 0);
++  sigfillset(&all);
++  pthread_sigmask(SIG_SETMASK, &all, &old);
++  if (!pthread_create(&thread, 0, Watch, 0))
++    pthread_detach(thread);
++  pthread_sigmask(SIG_SETMASK, &old, 0);
++}
+diff --git a/blink/recent.h b/blink/recent.h
+new file mode 100644
+index 0000000..1411844
+--- /dev/null
++++ b/blink/recent.h
+@@ -0,0 +1,14 @@
++#ifndef BLINK_RECENT_H_
++#define BLINK_RECENT_H_
++#include <stdatomic.h>
++
++#include "machine.h"
++#define NOTE_SIZE 72
++extern _Thread_local char g_note[NOTE_SIZE];
++extern _Atomic(unsigned) g_clocks;   // times the guest asked for the time
++extern _Atomic(unsigned) g_faults;   // writes to pages with translated code
++extern _Atomic(unsigned) g_retires;  // times that all translated code was dropped
++void Note(const char *, ...);
++void Remember(struct Machine *, int, u64, u64, u64, u64, i64, int);
++void InitRecent(void);
++#endif
+diff --git a/blink/smc.c b/blink/smc.c
+index 78e36ec..01517a7 100644
+--- a/blink/smc.c
++++ b/blink/smc.c
+@@ -23,6 +23,7 @@
+ #include "machine.h"
+ #include "macros.h"
+ #include "map.h"
++#include "recent.h"
+ #include "stats.h"
+ #include "tunables.h"
+ #include "util.h"
+@@ -146,6 +147,7 @@ bool IsSelfModifyingCodeSegfault(struct Machine *m, const siginfo_t *si) {
+     return false;
+   }
+   STATISTIC(++smc_segfaults);
++  atomic_fetch_add_explicit(&g_faults, 1, memory_order_relaxed);
+   if (UnprotectSelfModifyingCode(m->system, vaddr, 1)) {
+     ERRF("failed to unprotect self modifying code");
+     return false;
+diff --git a/blink/sse.c b/blink/sse.c
+index f6c060e..da03558 100644
+--- a/blink/sse.c
++++ b/blink/sse.c
+@@ -1244,8 +1244,8 @@ static void SsePsrawv(u8 x[16], const u8 y[16]) {
+ #if X86_INTRINSICS
+   asm("psraw\t%1,%0" : "+x"(*(char_xmma_t *)x) : "xm"(*(const char_xmma_t *)y));
+ #else
++  MmxPsrawv(x + 8, y);  // goes first because x and y can be the same
+   MmxPsrawv(x + 0, y);
+-  MmxPsrawv(x + 8, y);
+ #endif
+ }
+ 
+@@ -1253,8 +1253,8 @@ static void SsePsradv(u8 x[16], const u8 y[16]) {
+ #if X86_INTRINSICS
+   asm("psrad\t%1,%0" : "+x"(*(char_xmma_t *)x) : "xm"(*(const char_xmma_t *)y));
+ #else
++  MmxPsradv(x + 8, y);  // goes first because x and y can be the same
+   MmxPsradv(x + 0, y);
+-  MmxPsradv(x + 8, y);
+ #endif
+ }
+ 
+@@ -1262,8 +1262,8 @@ static void SsePsrlwv(u8 x[16], const u8 y[16]) {
+ #if X86_INTRINSICS
+   asm("psrlw\t%1,%0" : "+x"(*(char_xmma_t *)x) : "xm"(*(const char_xmma_t *)y));
+ #else
++  MmxPsrlwv(x + 8, y);  // goes first because x and y can be the same
+   MmxPsrlwv(x + 0, y);
+-  MmxPsrlwv(x + 8, y);
+ #endif
+ }
+ 
+@@ -1271,8 +1271,8 @@ static void SsePsllwv(u8 x[16], const u8 y[16]) {
+ #if X86_INTRINSICS
+   asm("psllw\t%1,%0" : "+x"(*(char_xmma_t *)x) : "xm"(*(const char_xmma_t *)y));
+ #else
++  MmxPsllwv(x + 8, y);  // goes first because x and y can be the same
+   MmxPsllwv(x + 0, y);
+-  MmxPsllwv(x + 8, y);
+ #endif
+ }
+ 
+@@ -1280,8 +1280,8 @@ static void SsePsrldv(u8 x[16], const u8 y[16]) {
+ #if X86_INTRINSICS
+   asm("psrld\t%1,%0" : "+x"(*(char_xmma_t *)x) : "xm"(*(const char_xmma_t *)y));
+ #else
++  MmxPsrldv(x + 8, y);  // goes first because x and y can be the same
+   MmxPsrldv(x + 0, y);
+-  MmxPsrldv(x + 8, y);
+ #endif
+ }
+ 
+@@ -1289,8 +1289,8 @@ static void SsePslldv(u8 x[16], const u8 y[16]) {
+ #if X86_INTRINSICS
+   asm("pslld\t%1,%0" : "+x"(*(char_xmma_t *)x) : "xm"(*(const char_xmma_t *)y));
+ #else
++  MmxPslldv(x + 8, y);  // goes first because x and y can be the same
+   MmxPslldv(x + 0, y);
+-  MmxPslldv(x + 8, y);
+ #endif
+ }
+ 
+@@ -1298,8 +1298,8 @@ static void SsePsrlqv(u8 x[16], const u8 y[16]) {
+ #if X86_INTRINSICS
+   asm("psrlq\t%1,%0" : "+x"(*(char_xmma_t *)x) : "xm"(*(const char_xmma_t *)y));
+ #else
++  MmxPsrlqv(x + 8, y);  // goes first because x and y can be the same
+   MmxPsrlqv(x + 0, y);
+-  MmxPsrlqv(x + 8, y);
+ #endif
+ }
+ 
+@@ -1307,8 +1307,8 @@ static void SsePsllqv(u8 x[16], const u8 y[16]) {
+ #if X86_INTRINSICS
+   asm("psllq\t%1,%0" : "+x"(*(char_xmma_t *)x) : "xm"(*(const char_xmma_t *)y));
+ #else
++  MmxPsllqv(x + 8, y);  // goes first because x and y can be the same
+   MmxPsllqv(x + 0, y);
+-  MmxPsllqv(x + 8, y);
+ #endif
+ }
+ 
+diff --git a/blink/syscall.c b/blink/syscall.c
+index 77bb45d..e0e2e1e 100644
+--- a/blink/syscall.c
++++ b/blink/syscall.c
+@@ -98,6 +98,13 @@
+ #include <sched.h>
+ #endif
+ 
++// always use the portable implementation
++#undef HAVE_EPOLL_PWAIT1
++#include "audio.h"
++#include "hostpoll.h"
++#include "linuxfd.h"
++#include "recent.h"
++
+ #ifdef HAVE_EPOLL_PWAIT1
+ #include <sys/epoll.h>
+ #endif
+@@ -593,6 +600,10 @@ static int SysSpawn(struct Machine *m, u64 flags, u64 stack, u64 ptid, u64 ctid,
+   m2->spawn_sigmask = oldss;
+   unassert(!pthread_attr_init(&attr));
+   unassert(!pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED));
++#ifdef __APPLE__
++  // the default is only 512kb
++  unassert(!pthread_attr_setstacksize(&attr, 4 * 1024 * 1024));
++#endif
+   // m2 is already in the machines list, where other threads may look up
+   // its pthread_t to signal it. so we hold the lock while it's created.
+   LOCK(&m->system->machines_lock);
+@@ -703,7 +714,21 @@ static int SysFutexWait(struct Machine *m,  //
+     if (!(0 <= timeout.tv_nsec && timeout.tv_nsec < 1000000000)) {
+       return einval();
+     }
+-    deadline = AddTime(now, timeout);
++    if (op == FUTEX_WAIT_LINUX) {
++      deadline = AddTime(now, timeout);
++    } else if (op & FUTEX_CLOCK_REALTIME_LINUX) {
++      deadline = timeout;
++    } else {
++      // absolute time on the monotonic clock seen by the guest
++      clockid_t clock;
++      struct timespec mono;
++      if (XlatClock(CLOCK_MONOTONIC_LINUX, &clock) == -1 ||
++          clock_gettime(clock, &mono) == -1)
++        return -1;
++      deadline = CompareTime(timeout, mono) > 0
++                     ? AddTime(now, SubtractTime(timeout, mono))
++                     : now;
++    }
+   } else {
+     deadline = GetMaxTime();
+   }
+@@ -794,13 +819,13 @@ static int SysFutex(struct Machine *m,  //
+       return SysFutexWake(m, uaddr, val);
+     case FUTEX_WAIT_BITSET_LINUX:
+     case FUTEX_WAIT_BITSET_LINUX | FUTEX_CLOCK_REALTIME_LINUX:
+-      // will be supported soon
+-      // avoid logging when cosmo feature checks this
+-      if (!m->system->iscosmo)
+-        goto DefaultCase;
+-      return einval();
++      // waking more than the bitset asks for is allowed
++      if (!val3)
++        return einval();
++      return SysFutexWait(m, uaddr, op, val, timeout_addr);
++    case FUTEX_WAKE_BITSET_LINUX:
++      return SysFutexWake(m, uaddr, val);
+     default:
+-    DefaultCase:
+       LOGF("unsupported %s op %#x", "futex", op);
+       return einval();
+   }
+@@ -1275,6 +1300,8 @@ static i64 SysMmapImpl(struct Machine *m, i64 virt, i64 size, int prot,
+   }
+   if (!IsValidAddrSize(virt, size))
+     return einval();
++  // linux always maps whole pages
++  size = ROUNDUP(size, 4096);
+   if ((flags & MAP_GROWSDOWN_LINUX) &&
+       (!(flags & MAP_ANONYMOUS_LINUX) ||
+        (flags & MAP_TYPE_LINUX) != MAP_PRIVATE_LINUX)) {
+@@ -1640,6 +1667,9 @@ static int SysSocket(struct Machine *m, i32 family, i32 type, i32 protocol) {
+   int lim, flags, fildes;
+   flags = type & (SOCK_NONBLOCK_LINUX | SOCK_CLOEXEC_LINUX);
+   type &= ~(SOCK_NONBLOCK_LINUX | SOCK_CLOEXEC_LINUX);
++  if (family == AF_NETLINK_LINUX && !protocol)
++    return NetlinkSocket(m, !!(flags & SOCK_CLOEXEC_LINUX),
++                         !!(flags & SOCK_NONBLOCK_LINUX));
+   if ((type = XlatSocketType(type)) == -1)
+     return -1;
+   if ((family = XlatSocketFamily(family)) == -1)
+@@ -1807,6 +1837,8 @@ static int SysSocketName(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+ }
+ 
+ static int SysGetsockname(struct Machine *m, int fd, i64 aa, i64 asa) {
++  if (IsNetlink(fd))
++    return NetlinkStoreName(m, aa, asa, m->system->pid);
+   return SysSocketName(m, fd, aa, asa, VfsGetsockname);
+ }
+ 
+@@ -1901,6 +1933,10 @@ static int SysAccept4(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+       VfsClose(newfd);
+       newfd = emfile();
+     } else {
++#ifndef __linux
++      // bsds let it inherit O_NONBLOCK from the listening socket
++      unassert(!VfsFcntl(newfd, F_SETFL, 0));
++#endif
+       FixupSock(newfd, flags);
+       LOCK(&m->system->fds.lock);
+       if (!(fd = GetFd(&m->system->fds, fildes)) ||
+@@ -2115,6 +2151,8 @@ static i64 SysSendto(struct Machine *m,  //
+   struct msghdr msg;
+   int len, hostflags;
+   struct sockaddr_storage ss;
++  if (IsNetlink(fildes))
++    return NetlinkSend(m, fildes, bufaddr, buflen);
+   LOCK(&m->system->fds.lock);
+   if ((fd = GetFd(&m->system->fds, fildes))) {
+     socktype = fd->socktype;
+@@ -2304,7 +2342,10 @@ static i64 SysRecvmsg(struct Machine *m, i32 fildes, i64 msgaddr, i32 flags) {
+         return -1;
+       }
+ #endif
+-      if (Read64(gm.name)) {
++      if (Read64(gm.name) && IsNetlink(fildes)) {
++        NetlinkStoreName(m, Read64(gm.name),
++                         msgaddr + offsetof(struct msghdr_linux, namelen), 0);
++      } else if (Read64(gm.name)) {
+         StoreSockaddr(m, Read64(gm.name),
+                       msgaddr + offsetof(struct msghdr_linux, namelen),
+                       (struct sockaddr *)&addr, msg.msg_namelen);
+@@ -2446,6 +2487,8 @@ static int SysConnectBind(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+ }
+ 
+ static int SysBind(struct Machine *m, int fd, i64 aa, u32 as) {
++  if (IsNetlink(fd))
++    return 0;
+   return SysConnectBind(m, fd, aa, as, VfsBind);
+ }
+ 
+@@ -2577,6 +2620,39 @@ static int SetsockoptTimeout(struct Machine *m, i32 fildes, int sysoptname,
+   return rc;
+ }
+ 
++// options that only tune how linux does things, which programs may still
++// insist on. e.g. glibc can't resolve any names if IP_RECVERR is refused
++static bool IsLinuxSocketHint(int level, int optname) {
++  switch (level) {
++    case SOL_SOCKET_LINUX:
++      return optname == 12;  // SO_PRIORITY
++    case SOL_IP_LINUX:
++#ifndef IP_RECVERR
++      if (optname == IP_RECVERR_LINUX)
++        return true;
++#endif
++      return optname == 10;  // IP_MTU_DISCOVER
++    case SOL_IPV6_LINUX:
++#ifndef IPV6_RECVERR
++      if (optname == IPV6_RECVERR_LINUX)
++        return true;
++#endif
++      return optname == 23;  // IPV6_MTU_DISCOVER
++    case SOL_TCP_LINUX:
++#ifndef TCP_QUICKACK
++      if (optname == TCP_QUICKACK_LINUX)
++        return true;
++#endif
++#ifndef TCP_SYNCNT
++      if (optname == TCP_SYNCNT_LINUX)
++        return true;
++#endif
++      return optname == 18;  // TCP_USER_TIMEOUT
++    default:
++      return false;
++  }
++}
++
+ static int SysSetsockopt(struct Machine *m, i32 fildes, i32 level, i32 optname,
+                          i64 optvaladdr, u32 optvalsize) {
+   void *optval;
+@@ -2601,6 +2677,19 @@ static int SysSetsockopt(struct Machine *m, i32 fildes, i32 level, i32 optname,
+   }
+   if (optvalsize > 256)
+     return einval();
++  // linux also accepts an interface index here, which others may not
++  if (level == SOL_IP_LINUX && optvalsize > 8 &&
++      (optname == IP_ADD_MEMBERSHIP_LINUX ||
++       optname == IP_DROP_MEMBERSHIP_LINUX)) {
++    optvalsize = 8;
++  }
++  if (level == SOL_IP_LINUX && optvalsize >= 8 &&
++      optname == IP_MULTICAST_IF_LINUX) {
++    optvaladdr += 4;
++    optvalsize = 4;
++  }
++  if (IsLinuxSocketHint(level, optname))
++    return IsValidMemory(m, optvaladdr, optvalsize, PROT_READ) ? 0 : -1;
+   if (XlatSocketLevel(level, &syslevel) == -1)
+     return -1;
+   if ((sysoptname = XlatSocketOptname(level, optname)) == -1)
+@@ -3858,6 +3947,8 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
+   const char *path;
+ #ifdef DISABLE_VFS
+   const char *exe;
++  char piddir[32];
++  snprintf(piddir, sizeof(piddir), "/proc/%d", m->system->pid);
+ #endif
+   // This system call raises EINVAL when "bufsiz is not positive."
+   // ──Quoth the Linux Programmer's Manual § readlink(2). Some libc
+@@ -3868,6 +3959,18 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
+     return -1;
+ #ifdef DISABLE_VFS
+   // the host either lacks /proc or will tell us the path of blink
++  // programs may walk there one component at a time
++  if (!strcmp(path, "/proc") || !strcmp(path, piddir))
++    return einval();
++  if (!strcmp(path, "/proc/self")) {
++    rc = MIN(strlen(piddir + 6), (size_t)bufsiz);
++    if (CopyToUserWrite(m, bufaddr, piddir + 6, rc) == -1)
++      rc = -1;
++    return rc;
++  }
++  if (!strncmp(path, piddir, strlen(piddir)) &&
++      !strcmp(path + strlen(piddir), "/exe"))
++    path = "/proc/self/exe";
+   if (!strcmp(path, "/proc/self/exe") && (exe = m->system->elf.exe)) {
+     rc = MIN(strlen(exe), (size_t)bufsiz);
+     if (CopyToUserWrite(m, bufaddr, (void *)exe, rc) == -1)
+@@ -5257,12 +5360,17 @@ static i32 Select(struct Machine *m,          //
+           case 0:
+             break;
+           case 1:
+-            if (FD_ISSET(fildes, &readfds) && (hfds[0].revents & POLLIN)) {
++            FixPoll(hfds);
++            Note(" %d:%x>%x", fildes, hfds[0].events, hfds[0].revents);
++            // linux counts hangups as readable, and errors as both
++            if (FD_ISSET(fildes, &readfds) &&
++                (hfds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
+               ++rc;
+               FD_SET(fildes, &readyreadfds);
+               FD_CLR(fildes, &readfds);
+             }
+-            if (FD_ISSET(fildes, &writefds) && (hfds[0].revents & POLLOUT)) {
++            if (FD_ISSET(fildes, &writefds) &&
++                (hfds[0].revents & (POLLOUT | POLLERR))) {
+               ++rc;
+               FD_SET(fildes, &readywritefds);
+               FD_CLR(fildes, &writefds);
+@@ -5469,6 +5577,8 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+                 Write16(gfds[i].revents, 0);
+                 break;
+               case 1:
++                FixPoll(hfds);
++                Note(" %d:%x>%x", fildes, hfds[0].events, hfds[0].revents);
+                 ++rc;
+                 ev = 0;
+                 if (hfds[0].revents & POLLIN)
+@@ -6277,7 +6387,7 @@ static int SysEpollWait(struct Machine *m, i32 epfd, i64 eventsaddr,
+ 
+ void OpSyscall(P) {
+   size_t mark;
+-  u64 ax, di, si, dx, r0, r8, r9;
++  u64 ax, di, si, dx, r0, r8, r9, ordinal;
+   unassert(!m->nofault);
+   if (Get64(m->ax) == 0xE4) {
+     // clock_gettime() is
+@@ -6285,6 +6395,7 @@ void OpSyscall(P) {
+     //   2) latency sensitive, and
+     //   3) usually implemented as a VDSO.
+     // Therefore we exempt it from system call tracing.
++    atomic_fetch_add_explicit(&g_clocks, 1, memory_order_relaxed);
+     ax = SysClockGettime(m, Get64(m->di), Get64(m->si));
+     Put64(m->ax, ax != -1 ? ax : -(XlatErrno(errno) & 0xfff));
+     return;
+@@ -6314,6 +6425,8 @@ void OpSyscall(P) {
+   mark = m->freelist.n;
+   m->interrupted = false;
+   ax = Get64(m->ax);
++  ordinal = ax & 0xfff;
++  g_note[0] = 0;
+   di = Get64(m->di);
+   si = Get64(m->si);
+   dx = Get64(m->dx);
+@@ -6520,6 +6633,17 @@ void OpSyscall(P) {
+     SYSCALL(5, 0x147, "preadv2", SysPreadv2, STRACE_PREADV2);
+     SYSCALL(5, 0x148, "pwritev2", SysPwritev2, STRACE_PWRITEV2);
+     SYSCALL(3, 0x1B4, "close_range", SysCloseRange, STRACE_3);
++    SYSCALL(1, 0x0D5, "epoll_create", SysEpollCreate, STRACE_1);
++    SYSCALL(1, 0x123, "epoll_create1", SysEpollCreate1, STRACE_1);
++    SYSCALL(4, 0x0E9, "epoll_ctl", SysEpollCtl, STRACE_4);
++    SYSCALL(4, 0x0E8, "epoll_wait", SysEpollWait, STRACE_4);
++    SYSCALL(6, 0x119, "epoll_pwait", SysEpollPwait, STRACE_6);
++    SYSCALL(1, 0x11C, "eventfd", SysEventfd, STRACE_1);
++    SYSCALL(4, SYS_AUDIO, "audio", SysAudio, STRACE_4);
++    SYSCALL(2, 0x122, "eventfd2", SysEventfd2, STRACE_2);
++    SYSCALL(2, 0x11B, "timerfd_create", SysTimerfdCreate, STRACE_2);
++    SYSCALL(4, 0x11E, "timerfd_settime", SysTimerfdSettime, STRACE_4);
++    SYSCALL(2, 0x11F, "timerfd_gettime", SysTimerfdGettime, STRACE_2);
+ #ifdef HAVE_EPOLL_PWAIT1
+     SYSCALL(1, 0x0D5, "epoll_create", SysEpollCreate, STRACE_1);
+     SYSCALL(1, 0x123, "epoll_create1", SysEpollCreate1, STRACE_1);
+@@ -6564,9 +6688,32 @@ void OpSyscall(P) {
+       ax = enosys();
+       break;
+   }
++  Remember(m, ordinal, di, si, dx, r0, ax, errno);
+   if (!m->interrupted) {
+     Put64(m->ax, ax != -1 ? ax : -(XlatErrno(errno) & 0xfff));
+   }
++  switch (ordinal) {
++    case 0x000:  // read
++    case 0x013:  // readv
++    case 0x02B:  // accept
++    case 0x02D:  // recvfrom
++    case 0x02F:  // recvmsg
++    case 0x120:  // accept4
++    case 0x12B:  // recvmmsg
++      LinuxFdTouched(di, true, false);
++      break;
++    case 0x001:  // write
++    case 0x014:  // writev
++    case 0x028:  // sendfile
++    case 0x02A:  // connect
++    case 0x02C:  // sendto
++    case 0x02E:  // sendmsg
++    case 0x133:  // sendmmsg
++      LinuxFdTouched(di, false, true);
++      break;
++    default:
++      break;
++  }
+   unassert(--m->sysdepth >= 0);
+   CollectPageLocks(m);
+   unassert(!m->pagelocks.i || m->sysdepth);
+diff --git a/blink/uop.c b/blink/uop.c
+index 62f7dd9..d0dce4c 100644
+--- a/blink/uop.c
++++ b/blink/uop.c
+@@ -1156,6 +1156,9 @@ MICRO_OP static i64 FastSbb8(struct Machine *m, u64 x, u64 y) {
+   return ALU_FAST_CF(m, u8, x, y, "sbb", "");
+ }
+ #else  /* !X86_INTRINSICS */
++// operands arrive as 64-bit values whose upper bits can be anything, e.g.
++// immediates are sign extended. the narrow add and sub functions need to
++// truncate them, because otherwise carry would be computed incorrectly.
+ MICRO_OP static i64 FastXor64(struct Machine *m, u64 x, u64 y) {
+   u64 z = x ^ y;
+   m->flags = (m->flags & ~(CF | ZF)) | !z << FLAGS_ZF;
+@@ -1213,26 +1216,30 @@ MICRO_OP static i64 FastAnd32(struct Machine *m, u64 x, u64 y) {
+   m->flags = (m->flags & ~(CF | ZF)) | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastSub32(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastSub32(struct Machine *m, u64 x32, u64 y32) {
++  u32 x = x32, y = y32;
+   u32 z = x - y;
+   int c = x < z;
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastAdd32(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastAdd32(struct Machine *m, u64 x32, u64 y32) {
++  u32 x = x32, y = y32;
+   u32 z = x + y;
+   int c = z < y;
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastAdc32(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastAdc32(struct Machine *m, u64 x32, u64 y32) {
++  u32 x = x32, y = y32;
+   u32 t = x + !!(m->flags & CF);
+   u32 z = t + y;
+   int c = (t < x) | (z < y);
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastSbb32(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastSbb32(struct Machine *m, u64 x32, u64 y32) {
++  u32 x = x32, y = y32;
+   u32 t = x - !!(m->flags & CF);
+   u32 z = t - y;
+   int c = (x < t) | (t < z);
+@@ -1255,26 +1262,30 @@ MICRO_OP static i64 FastAnd16(struct Machine *m, u64 x, u64 y) {
+   m->flags = (m->flags & ~(CF | ZF)) | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastSub16(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastSub16(struct Machine *m, u64 x16, u64 y16) {
++  u16 x = x16, y = y16;
+   u16 z = x - y;
+   int c = x < z;
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastAdd16(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastAdd16(struct Machine *m, u64 x16, u64 y16) {
++  u16 x = x16, y = y16;
+   u16 z = x + y;
+   int c = z < y;
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastAdc16(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastAdc16(struct Machine *m, u64 x16, u64 y16) {
++  u16 x = x16, y = y16;
+   u16 t = x + !!(m->flags & CF);
+   u16 z = t + y;
+   int c = (t < x) | (z < y);
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastSbb16(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastSbb16(struct Machine *m, u64 x16, u64 y16) {
++  u16 x = x16, y = y16;
+   u16 t = x - !!(m->flags & CF);
+   u16 z = t - y;
+   int c = (x < t) | (t < z);
+@@ -1297,26 +1308,30 @@ MICRO_OP i64 FastAnd8(struct Machine *m, u64 x, u64 y) {
+   m->flags = (m->flags & ~(CF | ZF)) | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP i64 FastSub8(struct Machine *m, u64 x, u64 y) {
++MICRO_OP i64 FastSub8(struct Machine *m, u64 x8, u64 y8) {
++  u8 x = x8, y = y8;
+   u8 z = x - y;
+   int c = x < z;
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastAdd8(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastAdd8(struct Machine *m, u64 x8, u64 y8) {
++  u8 x = x8, y = y8;
+   u8 z = x + y;
+   int c = z < y;
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastAdc8(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastAdc8(struct Machine *m, u64 x8, u64 y8) {
++  u8 x = x8, y = y8;
+   u8 t = x + !!(m->flags & CF);
+   u8 z = t + y;
+   int c = (t < x) | (z < y);
+   m->flags = (m->flags & ~(CF | ZF)) | c << FLAGS_CF | !z << FLAGS_ZF;
+   return z;
+ }
+-MICRO_OP static i64 FastSbb8(struct Machine *m, u64 x, u64 y) {
++MICRO_OP static i64 FastSbb8(struct Machine *m, u64 x8, u64 y8) {
++  u8 x = x8, y = y8;
+   u8 t = x - !!(m->flags & CF);
+   u8 z = t - y;
+   int c = (x < t) | (t < z);
+diff --git a/blink/xlat.c b/blink/xlat.c
+index c5e8593..0e71077 100644
+--- a/blink/xlat.c
++++ b/blink/xlat.c
+@@ -16,6 +16,7 @@
+ │ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR             │
+ │ PERFORMANCE OF THIS SOFTWARE.                                                │
+ ╚─────────────────────────────────────────────────────────────────────────────*/
++#include "linuxfd.h"
+ #include "xlat.h"
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -795,6 +796,11 @@ int XlatSocketOptname(int level, int optname) {
+ #ifndef DISABLE_NONPOSIX
+     case SOL_IP_LINUX:
+       switch (optname) {
++        XLAT(IP_MULTICAST_IF_LINUX, IP_MULTICAST_IF);
++        XLAT(IP_MULTICAST_TTL_LINUX, IP_MULTICAST_TTL);
++        XLAT(IP_MULTICAST_LOOP_LINUX, IP_MULTICAST_LOOP);
++        XLAT(IP_ADD_MEMBERSHIP_LINUX, IP_ADD_MEMBERSHIP);
++        XLAT(IP_DROP_MEMBERSHIP_LINUX, IP_DROP_MEMBERSHIP);
+ #ifdef IP_TOS
+         XLAT(IP_TOS_LINUX, IP_TOS);
+ #endif
+@@ -822,6 +828,12 @@ int XlatSocketOptname(int level, int optname) {
+       break;
+     case SOL_IPV6_LINUX:
+       switch (optname) {
++        XLAT(IPV6_MULTICAST_IF_LINUX, IPV6_MULTICAST_IF);
++        XLAT(IPV6_MULTICAST_HOPS_LINUX, IPV6_MULTICAST_HOPS);
++        XLAT(IPV6_MULTICAST_LOOP_LINUX, IPV6_MULTICAST_LOOP);
++        XLAT(IPV6_JOIN_GROUP_LINUX, IPV6_JOIN_GROUP);
++        XLAT(IPV6_LEAVE_GROUP_LINUX, IPV6_LEAVE_GROUP);
++        XLAT(IPV6_V6ONLY_LINUX, IPV6_V6ONLY);
+ #ifdef IPV6_RECVERR
+         XLAT(IPV6_RECVERR_LINUX, IPV6_RECVERR);
+ #endif
+@@ -844,6 +856,8 @@ int XlatSocketOptname(int level, int optname) {
+ #endif
+ #ifdef TCP_KEEPIDLE
+         XLAT(TCP_KEEPIDLE_LINUX, TCP_KEEPIDLE);
++#elif defined(TCP_KEEPALIVE)
++        XLAT(TCP_KEEPIDLE_LINUX, TCP_KEEPALIVE);
+ #endif
+ #ifdef TCP_KEEPINTVL
+         XLAT(TCP_KEEPINTVL_LINUX, TCP_KEEPINTVL);

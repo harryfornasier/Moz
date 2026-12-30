@@ -1,0 +1,467 @@
+#import "MZMainWindow.h"
+#import "MZActions.h"
+#import "MZAuth.h"
+#import "MZControls.h"
+#import "MZDisplay.h"
+#import "MZPages.h"
+#import "MZPlayer.h"
+#import "MZSidebar.h"
+#import "MZSoloist.h"
+#import "MZUpNext.h"
+#import "MZUtil.h"
+
+static const CGFloat MZBarHeight = 30;
+static const CGFloat MZBannerHeight = 40;
+static const CGFloat MZStatusHeight = 23;
+static const NSUInteger MZHistoryLimit = 40;
+
+/// The bar, the banner and the page.
+@interface MZContentView : NSView
+@property (nonatomic) MZBarView *bar;
+@property (nonatomic) MZBanner *banner;
+@property (nonatomic) NSView *page;
+- (void)arrange;
+@end
+
+@implementation MZContentView
+
+- (void)arrange {
+    CGFloat width = NSWidth(self.bounds), top = NSHeight(self.bounds) - MZBarHeight;
+    self.bar.frame = NSMakeRect(0, top, width, MZBarHeight);
+    if (![self.banner isHidden]) {
+        top -= MZBannerHeight;
+        self.banner.frame = NSMakeRect(0, top, width, MZBannerHeight);
+    }
+    self.page.frame = NSMakeRect(0, 0, width, MAX(0, top));
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)oldSize { [self arrange]; }
+
+@end
+
+@interface MZMainWindow () <NSWindowDelegate, NSToolbarDelegate, NSSplitViewDelegate, NSMenuDelegate>
+@end
+
+@implementation MZMainWindow {
+    MZSidebar *_sidebar;
+    MZContentView *_content;
+    NSSplitView *_split;
+    NSSegmentedControl *_navigation, *_tabs;
+    NSTextField *_title, *_status;
+    MZGlyphButton *_play, *_upNextButton;
+    NSSlider *_volume;
+    NSSearchField *_search;
+    MZUpNext *_upNext;
+
+    NSMutableDictionary *_pages;
+    /// Pages for going back and forward, and which one is shown.
+    NSMutableArray *_history;
+    NSUInteger _position;
+    MZPage *_page;
+}
+
++ (instancetype)shared {
+    static MZMainWindow *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shared = [self new]; });
+    return shared;
+}
+
+- (instancetype)init {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1020, 660)
+        styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
+        backing:NSBackingStoreBuffered defer:YES];
+    if ((self = [super initWithWindow:window])) {
+        _pages = [NSMutableDictionary dictionary];
+        _history = [NSMutableArray array];
+        window.title = @"Moz";
+        window.delegate = self;
+        window.releasedWhenClosed = NO;
+        window.minSize = NSMakeSize(780, 420);
+        window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        [self makeContent];
+        [self makeToolbar];
+        [window center];
+        window.frameAutosaveName = @"Main";
+
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserver:self selector:@selector(playerDidChange) name:MZPlayerDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(playerDidFail:) name:MZPlayerDidFailNotification object:nil];
+        [center addObserver:self selector:@selector(libraryDidFail:) name:MZLibraryDidFailNotification object:nil];
+        [center addObserver:self selector:@selector(pageDidChange:) name:MZPageDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(authDidChange) name:MZAuthDidChangeNotification object:nil];
+        [self playerDidChange];
+    }
+    return self;
+}
+
+- (void)show { [self showWindow:nil]; }
+
+#pragma mark Views
+
+- (void)makeContent {
+    NSView *root = self.window.contentView;
+    [self.window setContentBorderThickness:MZStatusHeight forEdge:NSMinYEdge];
+    [self.window setAutorecalculatesContentBorderThickness:NO forEdge:NSMinYEdge];
+
+    _sidebar = [MZSidebar new];
+    __weak MZMainWindow *weakSelf = self;
+    _sidebar.onSelect = ^(NSString *identifier, MZPlaylist *playlist) {
+        if (playlist) [weakSelf openItem:playlist selecting:nil];
+        else [weakSelf openPage:identifier];
+    };
+
+    _content = [[MZContentView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)];
+    _content.bar = [[MZBarView alloc] initWithFrame:NSMakeRect(0, 570, 800, MZBarHeight)];
+    _content.banner = [[MZBanner alloc] initWithFrame:NSMakeRect(0, 530, 800, MZBannerHeight)];
+    _content.banner.hidden = YES;
+    _content.banner.onClose = ^{ [weakSelf hideProblem]; };
+    [_content addSubview:_content.bar];
+    [_content addSubview:_content.banner];
+
+    _navigation = [[NSSegmentedControl alloc] initWithFrame:NSMakeRect(8, 4, 56, 22)];
+    _navigation.segmentCount = 2;
+    _navigation.segmentStyle = NSSegmentStyleTexturedRounded;
+    [[_navigation cell] setTrackingMode:NSSegmentSwitchTrackingMomentary];
+    [_navigation setImage:[NSImage imageNamed:NSImageNameGoLeftTemplate] forSegment:0];
+    [_navigation setImage:[NSImage imageNamed:NSImageNameGoRightTemplate] forSegment:1];
+    [[_navigation cell] setToolTip:@"Back" forSegment:0];
+    [[_navigation cell] setToolTip:@"Forward" forSegment:1];
+    _navigation.target = self;
+    _navigation.action = @selector(navigate:);
+    [_content.bar addSubview:_navigation];
+
+    _tabs = [[NSSegmentedControl alloc] initWithFrame:NSMakeRect(500, 4, 300, 22)];
+    _tabs.segmentStyle = NSSegmentStyleTexturedRounded;
+    _tabs.autoresizingMask = NSViewMinXMargin;
+    _tabs.target = self;
+    _tabs.action = @selector(selectTab:);
+    [_tabs setHidden:YES];
+    [_content.bar addSubview:_tabs];
+
+    _title = MZLabel([NSFont boldSystemFontOfSize:12], [NSColor colorWithCalibratedWhite:0.2 alpha:1]);
+    [[_title cell] setBackgroundStyle:NSBackgroundStyleRaised];
+    [_content.bar addSubview:_title];
+
+    NSRect bounds = root.bounds;
+    _split = [[NSSplitView alloc] initWithFrame:NSMakeRect(0, MZStatusHeight, NSWidth(bounds), NSHeight(bounds) - MZStatusHeight)];
+    _split.vertical = YES;
+    _split.dividerStyle = NSSplitViewDividerStyleThin;
+    _split.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _split.delegate = self;
+    [_split addSubview:_sidebar.view];
+    [_split addSubview:_content];
+    [root addSubview:_split];
+    [_split adjustSubviews];
+    [_split setPosition:190 ofDividerAtIndex:0];
+    _split.autosaveName = @"Sidebar";
+
+    MZGlyphButton *add = [MZGlyphButton buttonWithIcon:MZIconPlus size:14 frame:NSMakeRect(6, 0, 28, MZStatusHeight) target:self
+                                                action:@selector(newPlaylist:) toolTip:@"New Playlist"];
+    [root addSubview:add];
+    _status = MZLabel([NSFont systemFontOfSize:11], [NSColor colorWithCalibratedWhite:0.25 alpha:1]);
+    _status.alignment = NSCenterTextAlignment;
+    [[_status cell] setBackgroundStyle:NSBackgroundStyleRaised];
+    _status.frame = NSMakeRect(60, 4, NSWidth(bounds) - 120, 15);
+    _status.autoresizingMask = NSViewWidthSizable;
+    [root addSubview:_status];
+}
+
+- (void)makeToolbar {
+    NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"Main"];
+    toolbar.delegate = self;
+    toolbar.displayMode = NSToolbarDisplayModeIconOnly;
+    toolbar.allowsUserCustomization = NO;
+    self.window.toolbar = toolbar;
+}
+
+- (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
+    return @[@"transport", @"volume", @"display", @"upnext", @"search"];
+}
+
+- (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar { return [self toolbarDefaultItemIdentifiers:toolbar]; }
+
+- (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSString *)identifier willBeInsertedIntoToolbar:(BOOL)flag {
+    NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:identifier];
+    NSSize size = NSZeroSize, maximum = NSZeroSize;
+    if ([identifier isEqual:@"transport"]) {
+        size = NSMakeSize(112, 44);
+        NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+        [view addSubview:[MZGlyphButton buttonWithIcon:MZIconPrevious size:20 frame:NSMakeRect(0, 4, 34, 36) target:self
+                                                action:@selector(previousTrack:) toolTip:@"Previous"]];
+        _play = [MZGlyphButton buttonWithIcon:MZIconPlay size:27 frame:NSMakeRect(36, 2, 40, 40) target:self
+                                       action:@selector(playPause:) toolTip:@"Play"];
+        [view addSubview:_play];
+        [view addSubview:[MZGlyphButton buttonWithIcon:MZIconNext size:20 frame:NSMakeRect(78, 4, 34, 36) target:self
+                                                action:@selector(nextTrack:) toolTip:@"Next"]];
+        item.view = view;
+        item.label = @"Playback";
+    } else if ([identifier isEqual:@"volume"]) {
+        size = NSMakeSize(122, 44);
+        NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+        [view addSubview:[MZGlyphButton buttonWithIcon:MZIconVolumeLow size:13 frame:NSMakeRect(0, 13, 18, 18) target:self
+                                                action:@selector(mute:) toolTip:@"Mute"]];
+        _volume = [[NSSlider alloc] initWithFrame:NSMakeRect(18, 14, 84, 16)];
+        [[_volume cell] setControlSize:NSSmallControlSize];
+        _volume.minValue = 0;
+        _volume.maxValue = 1;
+        _volume.continuous = YES;
+        _volume.target = self;
+        _volume.action = @selector(changeVolume:);
+        _volume.toolTip = @"Volume";
+        [view addSubview:_volume];
+        [view addSubview:[MZGlyphButton buttonWithIcon:MZIconVolumeHigh size:13 frame:NSMakeRect(103, 13, 18, 18) target:self
+                                                action:@selector(fullVolume:) toolTip:@"Full Volume"]];
+        item.view = view;
+        item.label = @"Volume";
+    } else if ([identifier isEqual:@"display"]) {
+        size = NSMakeSize(280, 46);
+        maximum = NSMakeSize(4000, 46);
+        item.view = [[MZDisplay alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+        item.label = @"Now Playing";
+    } else if ([identifier isEqual:@"upnext"]) {
+        size = NSMakeSize(34, 44);
+        _upNextButton = [MZGlyphButton buttonWithIcon:MZIconQueue size:17 frame:NSMakeRect(0, 0, size.width, size.height) target:self
+                                               action:@selector(showUpNext:) toolTip:@"Up Next"];
+        item.view = _upNextButton;
+        item.label = @"Up Next";
+    } else if ([identifier isEqual:@"search"]) {
+        size = NSMakeSize(190, 22);
+        _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+        [[_search cell] setPlaceholderString:@"Search Spotify"];
+        // Every search counts against the limit of the user, so not for every letter.
+        [[_search cell] setSendsWholeSearchString:YES];
+        [[_search cell] setRecentsAutosaveName:@"Searches"];
+        [[_search cell] setSearchMenuTemplate:[self searchMenu]];
+        _search.target = self;
+        _search.action = @selector(search:);
+        item.view = _search;
+        item.label = @"Search";
+    }
+    item.minSize = size;
+    item.maxSize = maximum.width ? maximum : size;
+    return item;
+}
+
+- (NSMenu *)searchMenu {
+    NSMenu *menu = [NSMenu new];
+    [[menu addItemWithTitle:@"Recent Searches" action:NULL keyEquivalent:@""] setTag:NSSearchFieldRecentsTitleMenuItemTag];
+    [[menu addItemWithTitle:@"" action:NULL keyEquivalent:@""] setTag:NSSearchFieldRecentsMenuItemTag];
+    NSMenuItem *separator = [NSMenuItem separatorItem];
+    separator.tag = NSSearchFieldRecentsTitleMenuItemTag;
+    [menu addItem:separator];
+    [[menu addItemWithTitle:@"Clear Recent Searches" action:NULL keyEquivalent:@""] setTag:NSSearchFieldClearRecentsMenuItemTag];
+    [[menu addItemWithTitle:@"No Recent Searches" action:NULL keyEquivalent:@""] setTag:NSSearchFieldNoRecentsMenuItemTag];
+    return menu;
+}
+
+- (CGFloat)splitView:(NSSplitView *)split constrainMinCoordinate:(CGFloat)minimum ofSubviewAt:(NSInteger)divider { return 140; }
+- (CGFloat)splitView:(NSSplitView *)split constrainMaxCoordinate:(CGFloat)maximum ofSubviewAt:(NSInteger)divider { return 340; }
+- (BOOL)splitView:(NSSplitView *)split shouldAdjustSizeOfSubview:(NSView *)view { return view == _content; }
+
+#pragma mark Pages
+
+- (void)openPage:(NSString *)identifier {
+    MZPage *page = _pages[identifier];
+    if (!page) {
+        NSDictionary *lists = @{@"library:tracks": @(MZLibraryTracks), @"library:albums": @(MZLibraryAlbums),
+                                @"library:artists": @(MZLibraryArtists), @"library:shows": @(MZLibraryShows),
+                                @"library:playlists": @(MZLibraryPlaylists)};
+        if (lists[identifier]) page = [[MZLibraryPage alloc] initWithList:[lists[identifier] integerValue]];
+        else if ([identifier hasPrefix:@"history:"]) page = [[MZHistoryPage alloc] initWithTopTracks:[identifier isEqual:@"history:top"]];
+        if (!page) return;
+        _pages[identifier] = page;
+    }
+    [self push:page];
+}
+
+- (void)openItem:(MZItem *)item selecting:(MZTrack *)track {
+    MZPage *page = [_page.identifier isEqual:item.uri] ? _page : nil;
+    if (!page) {
+        // Links in songs know less than the library does.
+        for (NSNumber *list in @[@(MZLibraryPlaylists), @(MZLibraryAlbums), @(MZLibraryArtists), @(MZLibraryShows)]) {
+            NSArray *items = [[MZLibrary shared] itemsOf:[list integerValue]];
+            NSUInteger index = [items indexOfObject:item];
+            if (index != NSNotFound) item = items[index];
+        }
+        // Podcasts come as the albums of their episodes.
+        if ([item.uri hasPrefix:@"spotify:show:"] && ![item isKindOfClass:[MZShow class]]) item = [[MZShow alloc] initWithJSON:[item JSON]];
+        if ([item isKindOfClass:[MZArtist class]]) page = [[MZArtistPage alloc] initWithArtist:(MZArtist *)item];
+        else if (![item isKindOfClass:[MZTrack class]]) page = [[MZItemPage alloc] initWithItem:item];
+    }
+    if (!page) return;
+    [self push:page];
+    [page select:track];
+}
+
+- (void)openContext:(NSString *)context track:(MZTrack *)track {
+    if ([_page.identifier isEqual:context]) {
+        [_page select:track];
+    } else if ([context hasPrefix:@"spotify:"]) {
+        [self openURI:context track:track];
+    } else if ([context hasPrefix:@"library:"] || [context hasPrefix:@"history:"]) {
+        [self openPage:context];
+        [_page select:track];
+    } else if (track.album) {
+        [self openItem:track.album selecting:track];
+    }
+}
+
+- (void)openURI:(NSString *)uri track:(MZTrack *)track {
+    [[MZSpotify shared] loadItem:uri completion:^(id item, NSError *error) {
+        if (error) [self showProblem:[error localizedDescription]];
+        else if ([item isKindOfClass:[MZTrack class]]) [self openItem:[item album] selecting:item];
+        else [self openItem:item selecting:track];
+    }];
+}
+
+- (BOOL)openLink:(NSString *)text {
+    NSString *uri = MZParseLink(text, NULL);
+    if (uri) [self openURI:uri track:nil];
+    return uri != nil;
+}
+
+- (void)push:(MZPage *)page {
+    if (page == _page) return;
+    if ([_history count]) [_history removeObjectsInRange:NSMakeRange(_position + 1, [_history count] - _position - 1)];
+    [_history addObject:page];
+    if ([_history count] > MZHistoryLimit) [_history removeObjectAtIndex:0];
+    _position = [_history count] - 1;
+    [self showPage:page];
+}
+
+- (void)showPage:(MZPage *)page {
+    NSResponder *responder = [self.window firstResponder];
+    BOOL hadFocus = _page && [responder isKindOfClass:[NSView class]] && [(NSView *)responder isDescendantOf:_page.view];
+    [_page.view removeFromSuperview];
+    _page = page;
+    _content.page = page.view;
+    [_content addSubview:page.view positioned:NSWindowBelow relativeTo:nil];
+    [_content arrange];
+    [_sidebar select:page.identifier];
+    [_tabs setHidden:[page.tabs count] == 0];
+    _tabs.segmentCount = [page.tabs count];
+    for (NSUInteger i = 0; i < [page.tabs count]; i++) {
+        [_tabs setLabel:page.tabs[i] forSegment:i];
+        [_tabs setWidth:0 forSegment:i];
+    }
+    if ([page.tabs count]) _tabs.selectedSegment = page.tab;
+    [_tabs sizeToFit];
+    [page willShow];
+    if (hadFocus) [page focus];
+    [self pageDidChange:nil];
+    [NSUserDefaults.standardUserDefaults setObject:page.identifier forKey:@"page"];
+}
+
+- (void)pageDidChange:(NSNotification *)notification {
+    if (notification && [notification object] != _page) return;
+    CGFloat width = NSWidth(_content.bar.bounds);
+    CGFloat right = [_tabs isHidden] ? width - 8 : width - NSWidth(_tabs.frame) - 8;
+    [_tabs setFrameOrigin:NSMakePoint(right, 4)];
+    _title.stringValue = _page.title ?: @"";
+    _title.frame = NSMakeRect(74, 6, MAX(20, right - 84), 17);
+    _title.autoresizingMask = NSViewWidthSizable;
+    _status.stringValue = _page.status ?: @"";
+    [_navigation setEnabled:_position > 0 forSegment:0];
+    [_navigation setEnabled:_position + 1 < [_history count] forSegment:1];
+}
+
+- (void)authDidChange {
+    if ([MZAuth shared].isSignedIn) {
+        [self hideProblem];
+        [_page reload];
+        return;
+    }
+    // These belong to the account.
+    [_pages removeAllObjects];
+    [_history removeAllObjects];
+    _position = 0;
+    [self openPage:@"library:tracks"];
+}
+
+- (void)selectTab:(id)sender { _page.tab = _tabs.selectedSegment; }
+- (void)navigate:(id)sender { [_navigation selectedSegment] == 0 ? [self goBack:sender] : [self goForward:sender]; }
+
+- (void)goBack:(id)sender {
+    if (_position == 0) return;
+    [self showPage:_history[--_position]];
+}
+
+- (void)goForward:(id)sender {
+    if (_position + 1 >= [_history count]) return;
+    [self showPage:_history[++_position]];
+}
+
+- (void)swipeWithEvent:(NSEvent *)event {
+    if ([event deltaX] > 0) [self goBack:nil];
+    else if ([event deltaX] < 0) [self goForward:nil];
+}
+
+- (void)showSongs:(id)sender { [self openPage:@"library:tracks"]; }
+- (void)showAlbums:(id)sender { [self openPage:@"library:albums"]; }
+- (void)showArtists:(id)sender { [self openPage:@"library:artists"]; }
+- (void)showPodcasts:(id)sender { [self openPage:@"library:shows"]; }
+- (void)reloadPage:(id)sender { [_page reload]; }
+- (void)newPlaylist:(id)sender { [MZActions newPlaylistWithTracks:nil]; }
+
+- (void)focusSearch:(id)sender {
+    [self show];
+    [self.window makeFirstResponder:_search];
+}
+
+- (void)search:(id)sender {
+    NSString *query = [_search.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![query length] || [self openLink:query]) return;
+    MZSearchPage *page = [_page isKindOfClass:[MZSearchPage class]] ? (MZSearchPage *)_page : [MZSearchPage new];
+    page.query = query;
+    [self push:page];
+    // The arrow keys should work at once.
+    [page focus];
+}
+
+#pragma mark Problems
+
+- (void)showProblem:(NSString *)message {
+    BOOL isAboutPreferences = [message rangeOfString:@"preferences"].length > 0;
+    [_content.banner setHidden:NO];
+    [_content arrange];
+    [_content.banner show:message button:isAboutPreferences ? @"Preferences\u2026" : nil action:^{
+        [NSApp sendAction:@selector(showPreferences:) to:nil from:nil];
+    }];
+}
+
+- (void)hideProblem {
+    [_content.banner setHidden:YES];
+    [_content arrange];
+}
+
+- (void)playerDidFail:(NSNotification *)notification { [self showProblem:[notification userInfo][@"reason"]]; }
+- (void)libraryDidFail:(NSNotification *)notification { [self showProblem:[[notification userInfo][@"error"] localizedDescription]]; }
+
+#pragma mark Playback
+
+- (void)playerDidChange {
+    MZPlayer *player = [MZPlayer shared];
+    BOOL isPlaying = player.looksPlaying;
+    _play.icon = isPlaying ? MZIconPause : MZIconPlay;
+    _play.toolTip = isPlaying ? @"Pause" : @"Play";
+    [[_play cell] accessibilitySetOverrideValue:_play.toolTip forAttribute:NSAccessibilityDescriptionAttribute];
+    // Not while the user drags it.
+    if (![[_volume cell] isHighlighted]) _volume.doubleValue = player.volume;
+    self.window.title = player.track ? [NSString stringWithFormat:@"%@ \u2014 %@", player.track.name, player.track.artistNames] : @"Moz";
+    if (player.state == MZPlaybackPlaying) [self hideProblem];
+}
+
+- (void)playPause:(id)sender { [[MZPlayer shared] playPause]; }
+- (void)nextTrack:(id)sender { [[MZPlayer shared] next]; }
+- (void)previousTrack:(id)sender { [[MZPlayer shared] previous]; }
+- (void)changeVolume:(id)sender { [MZPlayer shared].volume = _volume.doubleValue; }
+- (void)mute:(id)sender { [MZPlayer shared].volume = 0; }
+- (void)fullVolume:(id)sender { [MZPlayer shared].volume = 1; }
+
+- (void)showUpNext:(id)sender {
+    if (!_upNext) _upNext = [MZUpNext new];
+    [_upNext toggleBelow:_upNextButton];
+}
+
+@end

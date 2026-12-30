@@ -1,0 +1,60 @@
+#!/bin/sh
+# Write a report about the Soloist that Moz is running right now.  Only looks,
+# and changes nothing.
+#
+# usage: status.sh [SOLOIST_HOME]
+SOLOIST=${1:-$HOME/Library/Application Support/Moz/Soloist}
+REPORT=$HOME/Desktop/moz-status.txt
+
+# Keys, tokens and account names must not get into the report.
+hide_secrets() {
+    sed -E -e "s|$HOME|~|g" \
+        -e 's/[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+/<hidden>/g' \
+        -e 's/[A-Za-z0-9_=+-]{16,}/<hidden>/g'
+}
+
+ANNOUNCEMENT=$(mktemp "${TMPDIR:-/tmp}/moz-status.XXXXXX") || exit 1
+SAMPLE=$ANNOUNCEMENT.sample
+trap 'rm -f "${ANNOUNCEMENT:?}" "${SAMPLE:?}"' EXIT
+
+echo "Looking, this takes a few seconds..."
+{
+    date
+    echo "== Processes"
+    ps -axww -o pid= -o ppid= -o etime= -o time= -o stat= -o command= |
+        grep -e 'Moz[^/]*\.app' -e '/blink -L' | grep -v -e 'grep ' -e 'status\.sh'
+    echo "== Listening"
+    lsof -nP -a -c blink -i | awk '{ print $1, $2, $8, $9, $10 }'
+    echo "== Files"
+    ls -la "$SOLOIST" "$SOLOIST/data" "$SOLOIST/data/credentials"
+    echo "== Announcement"
+    dns-sd -Z _spotify-connect._tcp local > "$ANNOUNCEMENT" &
+    browser=$!
+    sleep 4
+    kill "$browser"
+    grep SRV "$ANNOUNCEMENT"
+    for pid in $(ps -axww -o pid= -o command= | awk '/\/blink -L/ && !/awk/ && !/\/bin\/sh/ { print $1 }'); do
+        echo "== Threads of $pid"
+        ps -M -p "$pid" | cut -c 1-90
+        # Makes the translator write its latest system calls to its log.
+        kill -INFO "$pid"
+        sleep 2
+        kill -INFO "$pid"
+    done
+    sleep 1
+    for log in soloist.log set-up.log; do
+        echo "== $log"
+        tail -n 60 "$SOLOIST/$log"
+    done
+    echo "== translator.log"
+    grep -v ' recent: ' "$SOLOIST/translator.log" | tail -n 60
+    grep ' recent: ' "$SOLOIST/translator.log" | tail -n 300
+} 2>&1 | hide_secrets > "$REPORT" || exit 1
+# These have long names that would look like secrets, but contain none.
+ps -axww -o pid= -o command= | awk '/\/blink -L/ && !/awk/ && !/\/bin\/sh/ { print $1 }' |
+    while read -r pid; do
+        echo "== Sample of $pid"
+        sample "$pid" 3 -mayDie -file "$SAMPLE" > /dev/null 2>&1
+        sed -e '/^Binary Images/,$d' -e "s|$HOME|~|g" "$SAMPLE"
+    done >> "$REPORT"
+echo "Done. The report is moz-status.txt on your Desktop."
