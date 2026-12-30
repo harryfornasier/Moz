@@ -10,6 +10,7 @@ VERSION=${MOZ_VERSION:-1.0}
 
 "$ROOT/Scripts/build-libraries.sh"
 "$ROOT/Scripts/build-runtime.sh"
+[ "$(uname -sm)" != "Linux x86_64" ] || "$ROOT/Scripts/build-checks.sh"
 
 SDK=$(mavericks_sdk)
 OBJECTS=$BUILD/objects
@@ -48,6 +49,7 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp "$ROOT/Resources/Moz.icns" "$APP/Contents/Resources/"
 cp "$BUILD/libraries/cacert.pem" "$APP/Contents/Resources/"
 cp -R "$BUILD/runtime/blink" "$BUILD/runtime/linux" "$BUILD/runtime/status.sh" "$APP/Contents/Resources/Soloist/"
+[ ! -d "$BUILD/checks" ] || cp -R "$BUILD/checks" "$APP/Contents/Resources/Soloist/"
 mkdir "$APP/Contents/Resources/Licenses"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/Licenses/Moz.txt"
 cp "$BUILD"/libraries/licenses/* "$BUILD"/runtime/licenses/* "$APP/Contents/Resources/Licenses/"
@@ -71,7 +73,7 @@ if [ "${1:-}" = --tests ]; then
     if [ "$(uname)" = Linux ]; then
         rm -rf "$BUILD/tests/linux"
         mkdir "$BUILD/tests/linux"
-        cc -O1 -static -pthread -Wall -Werror -o "$BUILD/tests/linux/streaming" "$ROOT/Tests/linux/streaming.c"
+        cp "$BUILD/checks/streaming" "$BUILD/tests/linux/"
         curl=/usr/bin/curl
         ldd "$curl" | grep -o '/[^ ]*' | xargs -I {} cp -L {} "$BUILD/tests/linux/"
         cp "$curl" "$BUILD/tests/linux/"

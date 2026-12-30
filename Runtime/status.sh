@@ -68,4 +68,11 @@ ps -axww -o pid= -o command= | awk '/\/blink -L/ && !/awk/ && !/\/bin\/sh/ { pri
         sample "$pid" 3 -mayDie -file "$SAMPLE" > /dev/null 2>&1
         sed -e '/^Binary Images/,$d' -e "s|$HOME|~|g" "$SAMPLE"
     done >> "$REPORT"
+if [ -d "$(dirname "$0")/checks" ]; then
+    echo "Checking the translator, this takes half a minute..."
+    {
+        echo "== Checks of the translator"
+        "$(dirname "$0")/checks/check.sh"
+    } >> "$REPORT" 2>&1
+fi
 echo "Done. The report is moz-status.txt on your Desktop."

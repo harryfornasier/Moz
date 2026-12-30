@@ -54,7 +54,7 @@ Every version of Soloist stops working after 90 days. The same button installs t
 
 ## If something does not work
 
-"Save Report" in the Playback preferences writes `moz-status.txt` to your Desktop. It tells what Moz and Soloist said to each other lately, and why a track did not play. It leaves out keys, tokens and names, but look at it before you send it to anybody.
+"Save Report" in the Playback preferences writes `moz-status.txt` to your Desktop. It tells what Moz and Soloist said to each other lately, and why a track did not play. It also checks whether the translator calculates correctly on your Mac, so it takes about a minute. It leaves out keys, tokens and names, but look at it before you send it to anybody.
 
 Moz keeps everything in `~/Library/Application Support/Moz`. Your sign-in is in `account.json` there, which only your user can read. To start over, quit Moz and delete that folder.
 
