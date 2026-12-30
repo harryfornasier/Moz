@@ -29,7 +29,7 @@ Moz opens its preferences the first time.
 
 Music plays through [Spotify Soloist](https://developer.spotify.com/documentation/soloist), a player made by Spotify. Moz runs its Linux version, as there is none for old Macs.
 
-**Known problem:** songs can stop after about seven seconds, and seeking then does not work. The start of a song is not encrypted. The rest is downloaded, but Soloist does not get usable sound from it while it runs translated. The cause is not known yet.
+**Known problem:** songs can stop after about seven seconds, and seeking then does not work. The start of a song is not encrypted. The rest is downloaded, but Soloist does not get usable sound from it. The Windows version of Soloist in Wine, which needs no translator, stops at the same place, so the translator is not the only explanation. The cause is not known yet.
 
 1. Click "Get API Key" in the Playback preferences, and create a key on that page. It is not the Client ID. Do not share it with anybody.
 2. Paste it, and click "Install or Update Soloist". Moz downloads it from Spotify.
