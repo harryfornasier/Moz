@@ -90,7 +90,7 @@ if [ "$(setting tone)" = 1 ]; then
         xargs -0 printf '%b' > /run/tone
     as_moz pacat --raw --rate=22050 --channels=1 --format=s16le < /run/tone
 fi
-(sleep 60; say "memory: $(free -m | awk '/Mem/ { print $3 " MB used of " $2 }')") &
+(sleep 60; say "memory: $(awk '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { printf "%d of %d MB used", (t - a) / 1024, t / 1024 }' /proc/meminfo)") &
 
 while :; do
     say "starting Soloist"

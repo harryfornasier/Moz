@@ -33,6 +33,7 @@ esac
 if [ "$1" = remove ]; then
     turn_off
     vbox unregistervm "$VM" --delete
+    rm -f "$FILES/key-is-set"
     echo "Removed the virtual machine. You can delete this folder now."
     exit
 fi
@@ -77,7 +78,7 @@ echo "Starting Linux. The first time, it also downloads Soloist from Spotify..."
 trap 'STOP=1' INT
 vbox startvm "$VM" --type headless
 i=0
-until grep -a -q 'waiting for login\|logged in as' "$LOG" 2> /dev/null; do
+until grep -a -q -E 'waiting for login|logged in as' "$LOG" 2> /dev/null; do
     i=$((i + 1))
     if [ -n "$STOP" ] || [ $i -gt 180 ] || [ "$(state)" != running ]; then
         turn_off
@@ -89,7 +90,7 @@ until grep -a -q 'waiting for login\|logged in as' "$LOG" 2> /dev/null; do
 done
 [ -n "$KEY" ] && grep -a -q 'API key saved' "$LOG" && touch "$FILES/key-is-set"
 unset KEY
-grep -a 'moz: \(address\|sound\)' "$LOG"
+grep -a -E 'moz: (address|sound)' "$LOG"
 echo
 echo "Now choose \"Linux Test\" as the device in Spotify on your phone, and play some songs."
 echo "Press Control-C here to stop."
@@ -104,5 +105,5 @@ rm -f "$FILES/settings.iso"
 echo "== Result"
 grep -a 'moz: ' "$LOG" | tail -n 8
 [ "${USED:-0}" -gt 0 ] && echo "The virtual machine used $USED MB of this Mac's memory."
-echo "Songs that did not decode: $(grep -a -c 'playback_error_audio_decode (11)\|audio_data_unsupported' "$LOG")"
+echo "Errors while decoding songs: $(grep -a -c -E 'playbackError: playback_error_audio' "$LOG")"
 echo "The whole log is $LOG"
