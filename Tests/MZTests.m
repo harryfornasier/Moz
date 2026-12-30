@@ -298,6 +298,63 @@ static void testContinuesWithoutAGap(void) {
     EQUAL([it sent], @[]);
 }
 
+/// The clock of Soloist jumps once it has learned the time from Spotify.
+static void testIgnoresJumpsOfTheClock(void) {
+    for (NSNumber *jump in @[@3600, @-3600]) {
+        MZFixture *it = [MZFixture playing:@[@1, @2]];
+        [it waitUntil:5];
+        // Something from the other clock, and then on with the previous one.
+        for (NSNumber *skew in @[jump, @0, jump]) {
+            [it receive:@{@"type": @"position_sync", @"position": @{@"position_ms": @(it.seconds * 1000), @"speed": @1.0,
+                @"timestamp_ms": @(MZServerClock + (it.seconds + [skew doubleValue]) * 1000)}}];
+            [it waitUntil:it.seconds + 1];
+            CHECK(fabs([it.controller positionAt:[it now]] - it.seconds) < 0.01);
+        }
+        // Buffering for a moment is not the end.
+        [it status:@"paused"];
+        CHECK(it.state == MZPlaybackPaused);
+        EQUAL(it.uri, MZURI(1));
+        EQUAL([it sent], @[]);
+    }
+}
+
+static void testSeeks(void) {
+    MZFixture *it = [MZFixture playing:@[@1, @2]];
+    [it waitUntil:5];
+    [it.controller seek:30 now:[it now]];
+    EQUAL([it.messages lastObject][@"position_ms"], @30000);
+    EQUAL([it sent], @[@"seek"]);
+    CHECK(fabs([it.controller positionAt:[it now]] - 30) < 0.01);
+    [it receive:@{@"type": @"position_sync", @"position": [it positionAt:30]}];
+    [it waitUntil:8];
+    CHECK(fabs([it.controller positionAt:[it now]] - 33) < 0.01);
+    // Somebody else can do that, too.
+    [it receive:@{@"type": @"position_sync", @"position": [it positionAt:12]}];
+    [it receive:@{@"type": @"position_sync", @"position": [it positionAt:40]}];
+    [it waitUntil:9];
+    CHECK(fabs([it.controller positionAt:[it now]] - 41) < 0.01);
+    // Soloist does not confirm seeking, so this is about playing.
+    [it.controller next:[it now]];
+    [it receive:@{@"type": @"error", @"message": @"not available"}];
+    EQUAL(@([it.failures count]), @1);
+}
+
+static void testKnowsTheLengthItself(void) {
+    MZFixture *it = [MZFixture ready];
+    MZTrack *track = [[MZTrack alloc] initWithJSON:@{@"uri": MZURI(1), @"name": @"A", @"duration_ms": @90000}];
+    [it.controller.queue fill:@[track, MZMakeTrack(2)] at:0 context:@"c"];
+    [it.controller playCurrent:[it now]];
+    [it accept:@"set_volume"];
+    [it accept:@"play"];
+    [it receive:@{@"type": @"playback_state", @"status": @"playing", @"position": [it positionAt:0], @"is_active": @YES, @"item": @{@"uri": MZURI(1)}}];
+    [it sent];
+    CHECK([it.controller duration] == 90);
+    [it waitUntil:79];
+    EQUAL([it sent], @[]);
+    [it waitUntil:81];
+    EQUAL([it sent], @[MZWith(@"add_to_queue", 2)]);
+}
+
 static void testStartsTheNextTrackIfSoloistDoesNot(void) {
     for (NSNumber *isAccepted in @[@YES, @NO]) {
         MZFixture *it = [MZFixture playing:@[@1, @2]];
@@ -689,7 +746,8 @@ int main(void) {
         [[NSFileManager defaultManager] removeItemAtPath:MZSupportDirectory() error:NULL];
         void (*tests[])(void) = {
             testUtilities, testExceptions, testLinks, testModels, testQueue, testShuffle,
-            testPlaysATrack, testPlainOptions, testContinuesWithoutAGap, testStartsTheNextTrackIfSoloistDoesNot, testStopsAfterTheLastTrack,
+            testPlaysATrack, testPlainOptions, testContinuesWithoutAGap, testIgnoresJumpsOfTheClock, testSeeks,
+            testKnowsTheLengthItself, testStartsTheNextTrackIfSoloistDoesNot, testStopsAfterTheLastTrack,
             testLoopsATrack, testRestartsTheSameTrack, testAcceptsAnotherVersionOfATrack, testSkipsToTheQueuedTrack,
             testSkipsQueuedTracksThatAreNotWantedAnymore, testFollowsPausingAndResuming, testForgetsAWishThatDoesNotComeTrue,
             testShowsWhatOthersPlay, testLetsGoWhenPlaybackIsMoved, testReportsProblems, testWaitsForSoloist, testIgnoresWhatWasStopped,

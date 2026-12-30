@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 NSString *const MZSoloistDidChangeNotification = @"MZSoloistDidChange";
 
@@ -16,6 +17,10 @@ static const NSTimeInterval MZStopTimeout = 15;
 /// Soloist refuses to run 90 days after it was built.
 static const int MZExitExpired = 10;
 static const unsigned MZCacheMegabytes = 2048;
+/// Logs that get larger start again, and only the one before is kept.
+static const off_t MZLargestLog = 4 * 1024 * 1024;
+static const NSTimeInterval MZLogInterval = 60;
+static const NSUInteger MZNotes = 400;
 
 /// Runs a program until it ends, or until our end of its standard input closes.  The
 /// latter happens in any case when Moz ends, so nothing goes on playing after that.
@@ -46,6 +51,9 @@ static NSString *const MZGuardScript =
     NSUInteger _pauses;
     /// Soloist ends when this gets closed.
     NSFileHandle *_guard;
+    dispatch_source_t _logTimer;
+    /// Guarded by itself.
+    NSMutableArray *_notes;
     /// Only one set-up at a time.
     dispatch_queue_t _setUp;
 }
@@ -65,6 +73,7 @@ static NSString *const MZGuardScript =
         _support = [support copy];
         _home = [home copy];
         _condition = [NSCondition new];
+        _notes = [NSMutableArray array];
         _setUp = dispatch_queue_create("moz.soloist", DISPATCH_QUEUE_SERIAL);
     }
     return self;
@@ -98,11 +107,44 @@ static BOOL MZExists(NSString *path) { return [[NSFileManager defaultManager] fi
     [self notify];
 }
 
+#pragma mark Logs
+
+- (void)note:(NSString *)line {
+    char time[16];
+    time_t now = [[NSDate date] timeIntervalSince1970];
+    struct tm parts;
+    strftime(time, sizeof time, "%H:%M:%S", localtime_r(&now, &parts));
+    @synchronized(_notes) {
+        [_notes addObject:[NSString stringWithFormat:@"%s %@", time, line]];
+        if ([_notes count] > MZNotes) [_notes removeObjectAtIndex:0];
+    }
+}
+
+/// `soloist.log` becomes `soloist.old.log`.
+- (void)keepOldLog:(NSString *)name {
+    NSString *old = [[name stringByDeletingPathExtension] stringByAppendingString:@".old.log"];
+    rename([[self inHome:name] fileSystemRepresentation], [[self inHome:old] fileSystemRepresentation]);
+}
+
+/// Soloist tells a lot, and has the file open, so that has to be emptied in place.
+- (void)limitLogs {
+    for (NSString *name in @[@"soloist.log", @"translator.log"]) {
+        NSString *path = [self inHome:name];
+        struct stat status;
+        if (stat([path fileSystemRepresentation], &status) != 0 || status.st_size < MZLargestLog) continue;
+        NSString *old = [[path stringByDeletingPathExtension] stringByAppendingString:@".old.log"];
+        [[NSFileManager defaultManager] removeItemAtPath:old error:NULL];
+        [[NSFileManager defaultManager] copyItemAtPath:path toPath:old error:NULL];
+        truncate([path fileSystemRepresentation], 0);
+    }
+}
+
 #pragma mark Running
 
 /// A Linux program with the translator, which writes to `log`.
 - (NSTask *)translated:(NSString *)program arguments:(NSArray *)arguments log:(NSString *)log {
     NSString *logPath = [self inHome:log];
+    [self keepOldLog:log];
     // The translator appends to it.
     [[NSFileManager defaultManager] createFileAtPath:logPath contents:nil attributes:nil];
     NSTask *task = [NSTask new];
@@ -151,6 +193,11 @@ static NSPipe *MZInputPipe(void) {
     NSThread *thread = [[NSThread alloc] initWithTarget:self selector:@selector(keepRunning) object:nil];
     thread.name = @"Soloist";
     [thread start];
+    _logTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0));
+    dispatch_source_set_timer(_logTimer, dispatch_time(DISPATCH_TIME_NOW, 0), MZLogInterval * NSEC_PER_SEC, NSEC_PER_SEC);
+    __weak MZSoloist *weakSelf = self;
+    dispatch_source_set_event_handler(_logTimer, ^{ [weakSelf limitLogs]; });
+    dispatch_resume(_logTimer);
     return _address;
 }
 
@@ -163,6 +210,8 @@ static NSPipe *MZInputPipe(void) {
         @"--cache-dir", [self inHome:@"cache"],
         @"--cache-size", [NSString stringWithFormat:@"%u", MZCacheMegabytes],
         @"--volume-normalization", normalization,
+        // Says why a track does not play, which it keeps to itself otherwise.
+        @"--verbose",
     ] log:@"translator.log"];
     NSTask *task = [NSTask new];
     task.launchPath = @"/bin/sh";
@@ -170,8 +219,10 @@ static NSPipe *MZInputPipe(void) {
     task.currentDirectoryPath = translated.currentDirectoryPath;
     task.environment = translated.environment;
     task.standardInput = MZInputPipe();
-    [[NSFileManager defaultManager] createFileAtPath:[self inHome:@"soloist.log"] contents:nil attributes:nil];
-    NSFileHandle *log = [NSFileHandle fileHandleForWritingAtPath:[self inHome:@"soloist.log"]];
+    [self keepOldLog:@"soloist.log"];
+    // Appending goes on at the start after the file was emptied.
+    int file = open([[self inHome:@"soloist.log"] fileSystemRepresentation], O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0600);
+    NSFileHandle *log = file < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:file closeOnDealloc:YES];
     if (log) task.standardOutput = task.standardError = log;
     return task;
 }
@@ -209,6 +260,7 @@ static NSPipe *MZInputPipe(void) {
             continue;
         }
         NSLog(@"soloist has ended with code %d", code);
+        [self note:[NSString stringWithFormat:@"== soloist has ended with code %d%s", code, wasKilled ? ", by a signal" : ""]];
         if (!isStarted) {
             [self setProblem:[error localizedDescription]];
         } else if (code == MZExitExpired) {
@@ -501,6 +553,9 @@ static BOOL MZIsLinuxProgram(NSString *path) {
 
 - (void)saveReport:(void (^)(NSError *))completion {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *notes;
+        @synchronized(self->_notes) { notes = [self->_notes componentsJoinedByString:@"\n"]; }
+        [[notes stringByAppendingString:@"\n"] writeToFile:[self inHome:@"moz.log"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         NSTask *task = [NSTask new];
         task.launchPath = @"/bin/sh";
         task.arguments = @[[self->_support stringByAppendingPathComponent:@"status.sh"], self->_home];

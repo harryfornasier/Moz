@@ -36,6 +36,8 @@ extern NSString *const MZSoloistDidChangeNotification;
 /// Copies it, including the API key and the connection to the account.
 - (void)importFromPsst:(void (^)(NSError *error))completion;
 
+/// Remembers something for the report.  Only the latest few hundred lines are kept.
+- (void)note:(NSString *)line;
 /// Writes a report about the running Soloist to the desktop, without secrets.
 - (void)saveReport:(void (^)(NSError *error))completion;
 @end

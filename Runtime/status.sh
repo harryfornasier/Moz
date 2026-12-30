@@ -10,6 +10,7 @@ REPORT=$HOME/Desktop/moz-status.txt
 hide_secrets() {
     sed -E -e "s|$HOME|~|g" \
         -e 's/[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+/<hidden>/g' \
+        -e 's/((user|account|login)[ _]?(name|id)?["]?[:=] *)[^ ,;]+/\1<hidden>/g' \
         -e 's/[A-Za-z0-9_=+-]{16,}/<hidden>/g'
 }
 
@@ -42,10 +43,18 @@ echo "Looking, this takes a few seconds..."
         kill -INFO "$pid"
     done
     sleep 1
+    echo "== moz.log"
+    cat "$SOLOIST/moz.log"
+    for log in soloist.old.log soloist.log; do
+        echo "== $log, about playing"
+        grep -a -i -E 'track|key|cdn|stream|fail|error|stuck|audio|sink|underrun|seek' "$SOLOIST/$log" | cut -c 1-400 | tail -n 250
+    done
     for log in soloist.log set-up.log; do
         echo "== $log"
-        tail -n 60 "$SOLOIST/$log"
+        tail -n 150 "$SOLOIST/$log" | cut -c 1-400
     done
+    echo "== translator.old.log"
+    grep -a -v ' recent: ' "$SOLOIST/translator.old.log" | tail -n 60
     echo "== translator.log"
     grep -v ' recent: ' "$SOLOIST/translator.log" | tail -n 60
     grep ' recent: ' "$SOLOIST/translator.log" | tail -n 300

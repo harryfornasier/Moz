@@ -67,5 +67,14 @@ if [ "${1:-}" = --tests ]; then
     link "$BUILD/tests/MZSoloistTest" "$OBJECTS/MZSoloistTest.o" "${CORE[@]}"
     link "$BUILD/tests/MZTour" "$OBJECTS/MZTour.o" "${ALL[@]}"
     rm "$BUILD/tests/main.o"
+    # Linux programs for the translator, which only Linux can build.
+    if [ "$(uname)" = Linux ]; then
+        rm -rf "$BUILD/tests/linux"
+        mkdir "$BUILD/tests/linux"
+        cc -O1 -static -pthread -Wall -Werror -o "$BUILD/tests/linux/streaming" "$ROOT/Tests/linux/streaming.c"
+        curl=/usr/bin/curl
+        ldd "$curl" | grep -o '/[^ ]*' | xargs -I {} cp -L {} "$BUILD/tests/linux/"
+        cp "$curl" "$BUILD/tests/linux/"
+    fi
     echo "Built $BUILD/tests"
 fi

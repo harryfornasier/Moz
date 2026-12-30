@@ -573,7 +573,7 @@ index c23bf39..ffbd7a6 100644
        return IoctlSiocgifaddr(m, fildes, addr, SIOCGIFDSTADDR);
  #endif /* DISABLE_NONPOSIX */
 diff --git a/blink/jit.c b/blink/jit.c
-index 94d3ae3..969c254 100644
+index 94d3ae3..159dc93 100644
 --- a/blink/jit.c
 +++ b/blink/jit.c
 @@ -38,6 +38,7 @@
@@ -584,7 +584,59 @@ index 94d3ae3..969c254 100644
  #include "stats.h"
  #include "thread.h"
  #include "tsan.h"
-@@ -771,6 +772,15 @@ static void MapJitMemory(void) {
+@@ -125,6 +126,11 @@ const u8 kJitSav[5] = {kJitSav0, kJitSav1, kJitSav2, kJitSav3, kJitSav4};
+ 
+ static u8 g_code[kJitMemorySize];
+ 
++// Gets incremented whenever paths have become unreachable.  Threads that are
++// running one of these go on doing so, thus the memory can only be used again
++// once each of them has been back in the interpreter loop.
++_Atomic(u64) g_jitepoch = 1;
++
+ static struct JitGlobals {
+   pthread_mutex_t_ lock;
+   _Atomic(long) prot;
+@@ -670,9 +676,13 @@ static struct JitBlock *AcquireJitBlock(struct Jit *jit) {
+   struct Dll *e;
+   struct JitBlock *jb;
+   LOCK(&g_jit.lock);
+-  if ((e = dll_first(g_jit.freeblocks))) {
++  // the ones that have been retired the longest come first
++  if ((e = dll_first(g_jit.freeblocks)) &&
++      (!JITBLOCK_CONTAINER(e)->retired ||
++       HaveThreadsLeftJit(jit, JITBLOCK_CONTAINER(e)->retired))) {
+     dll_remove(&g_jit.freeblocks, e);
+     jb = JITBLOCK_CONTAINER(e);
++    jb->retired = 0;
+     unassert(g_jit.freecount > 0);
+     --g_jit.freecount;
+   } else {
+@@ -701,6 +711,7 @@ static void ReleaseJitBlock(struct JitBlock *jb) {
+   jb->start = 0;
+   jb->index = 0;
+   jb->committed = 0;
++  jb->retired = 0;
+   jb->wasretired = false;
+   jb->isprotected = false;
+   jb->isowned = false;
+@@ -715,7 +726,7 @@ static void ReleaseJitBlock(struct JitBlock *jb) {
+ // it'll take a long time before it's reused. This is intended for a JIT
+ // under active use that's trying to reclaim jit memory.
+ // @assume jit->lock
+-static void RetireJitBlock(struct Jit *jit, struct JitBlock *jb) {
++static void RetireJitBlock(struct Jit *jit, struct JitBlock *jb, u64 epoch) {
+   JIT_LOGF("retiring jit block %p", jb);
+   unassert(!jb->isprotected);
+   unassert(!jb->isowned);
+@@ -727,6 +738,7 @@ static void RetireJitBlock(struct Jit *jit, struct JitBlock *jb) {
+   jb->start = 0;
+   jb->index = 0;
+   jb->committed = 0;
++  jb->retired = epoch;
+   jb->wasretired = true;
+   LOCK(&g_jit.lock);
+   dll_make_last(&g_jit.freeblocks, &jb->elem);
+@@ -771,6 +783,15 @@ static void MapJitMemory(void) {
    uintptr_t a, b;
    a = ROUNDUP((uintptr_t)g_code, FLAG_pagesize);
    b = ROUNDDOWN((uintptr_t)g_code + kJitMemorySize, FLAG_pagesize);
@@ -600,14 +652,112 @@ index 94d3ae3..969c254 100644
    if (Munmap((void *)a, b - a)) {
      LOGF("failed to munmap() jit memory: %s", DescribeHostErrno(errno));
      return;
-@@ -1345,6 +1355,7 @@ static void ForceJitBlocksToRetire(struct Jit *jit) {
+@@ -1343,20 +1364,12 @@ static void ForceJitBlocksToRetire(struct Jit *jit) {
+   int i;
+   struct Dll *e, *e2;
    struct JitBlock *jb;
++  u64 epoch;
    unsigned n, pgen, kgen;
    JIT_LOGF("retiring jit blocks to avoid oom");
 +  atomic_fetch_add_explicit(&g_retires, 1, memory_order_relaxed);
    ClearJitJumps(jit);
    pgen = BeginUpdate(&jit->pagegen);
-   for (e = dll_first(jit->agedblocks); e; e = e2) {
+-  for (e = dll_first(jit->agedblocks); e; e = e2) {
+-    e2 = dll_next(jit->agedblocks, e);
+-    jb = AGEDBLOCK_CONTAINER(e);
+-    // blocks owned by other threads mid-path must not be retired, since
+-    // they're still writing code into them, and they aren't in blocks
+-    if (!jb->isprotected && !jb->isowned) {
+-      JIT_LOGF("forcing jit block %p to retire", jb);
+-      RetireJitBlock(jit, jb);
+-    }
+-  }
+   n = atomic_load_explicit(&jit->hooks.n, memory_order_relaxed);
+   for (i = 0; i < n; ++i) {
+     if (atomic_load_explicit(jit->hooks.virts + i, memory_order_relaxed)) {
+@@ -1369,6 +1382,18 @@ static void ForceJitBlocksToRetire(struct Jit *jit) {
+   jit->hooks.i = 0;
+   ClearEdges(&jit->redges);
+   ClearEdges(&jit->edges);
++  // now that there's no way to get into the blocks anymore
++  epoch = atomic_fetch_add_explicit(&g_jitepoch, 1, memory_order_seq_cst) + 1;
++  for (e = dll_first(jit->agedblocks); e; e = e2) {
++    e2 = dll_next(jit->agedblocks, e);
++    jb = AGEDBLOCK_CONTAINER(e);
++    // blocks owned by other threads mid-path must not be retired, since
++    // they're still writing code into them, and they aren't in blocks
++    if (!jb->isprotected && !jb->isowned) {
++      JIT_LOGF("forcing jit block %p to retire", jb);
++      RetireJitBlock(jit, jb, epoch);
++    }
++  }
+   EndUpdate(&jit->pagegen, pgen);
+ }
+ 
+@@ -1450,7 +1475,8 @@ struct JitBlock *StartJit(struct Jit *jit, i64 opt_virt) {
+         ForceJitBlocksToRetire(jit);
+       }
+       if (!(jb = AcquireJitBlock(jit))) {
+-        LOG_ONCE(LOGF("ran out of jit memory"));
++        // other threads may need a moment to leave what was retired
++        JIT_LOGF("ran out of jit memory");
+       } else if (!PrepareJitMemory(jb->addr, kJitBlockSize)) {
+         // this system isn't allowing us to use jit memory
+         dll_remove(&jit->agedblocks, &jb->aged);
+@@ -1576,8 +1602,15 @@ static bool UpdateJitHook(struct Jit *jit, struct JitBlock *jb, u64 virt,
+                           uintptr_t funcaddr) {
+   struct Dll *jumps;
+   unassert(funcaddr);
++  bool ok;
+   jumps = GetJitJumps(jit, virt);
+-  if (SetJitHook(jit, virt, jit->staging, funcaddr)) {
++  // this must be checked while other threads can't retire blocks, because
++  // the path may jump into one
++  LockJit(jit);
++  ok = !ShallNotPass(jb->pagegen, &jit->pagegen) &&
++       SetJitHookUnlocked(jit, virt, jit->staging, funcaddr);
++  UnlockJit(jit);
++  if (ok) {
+     FixupJitJumps(jb, jumps, funcaddr);
+     return true;
+   } else {
+diff --git a/blink/jit.h b/blink/jit.h
+index 09a6da3..d350f68 100644
+--- a/blink/jit.h
++++ b/blink/jit.h
+@@ -14,7 +14,11 @@
+ #define kJitJumpBuckets  4096
+ #define kJitMaxJumps     262144
+ #define kJitBlockSize    262144
++#ifdef __x86_64__
++#define kJitMemorySize   201326592
++#else
+ #define kJitMemorySize   32505856
++#endif
+ #define kJitRetireQueue  (int)(kJitMemorySize / kJitBlockSize * .10)
+ #define kJitSlabInts     (65536 / sizeof(struct JitInts))
+ #define kJitInitialHooks 16384
+@@ -188,6 +192,7 @@ struct JitBlock {
+   bool wasretired;
+   bool isprotected;
+   bool isowned;  // a thread is currently generating code in this block
++  u64 retired;   // threads that saw this epoch can not be in this block
+   unsigned pagegen;
+   struct Dll elem;
+   struct Dll aged;
+@@ -226,6 +231,12 @@ extern const u8 kJitRes[2];
+ extern const u8 kJitSav[5];
+ extern const u8 kJitArg[4];
+ 
++// what threads that can not be running generated code have for an epoch
++#define kJitQuiescent UINT64_MAX
++
++extern _Atomic(u64) g_jitepoch;
++
++bool HaveThreadsLeftJit(struct Jit *, u64);
+ int ShutdownJit(void);
+ int EnableJit(struct Jit *);
+ int DisableJit(struct Jit *);
 diff --git a/blink/linuxfd.c b/blink/linuxfd.c
 new file mode 100644
 index 0000000..e59af8f
@@ -1585,7 +1735,7 @@ index a080ece..f7a6f68 100644
    }
    if (FLAG_alsologtostderr || (!FLAG_nologstderr && level <= g_log.level)) {
 diff --git a/blink/machine.c b/blink/machine.c
-index 3e35e22..713b7b8 100644
+index 3e35e22..e1e6867 100644
 --- a/blink/machine.c
 +++ b/blink/machine.c
 @@ -1072,9 +1072,9 @@ static u64 AluTzcnt32(u64 x, struct Machine *m) {
@@ -1661,6 +1811,39 @@ index 3e35e22..713b7b8 100644
    }
    Bitscan(A, op);
  }
+@@ -2437,7 +2461,12 @@ void Actor(struct Machine *mm) {
+ #else
+   struct Machine *m;
+ #endif
++  u64 epoch;
+   for (g_machine = mm, m = mm;;) {
++    // nothing from before this epoch is used from here on
++    epoch = atomic_load_explicit(&g_jitepoch, memory_order_acquire);
++    if (atomic_load_explicit(&m->jitepoch, memory_order_relaxed) != epoch)
++      atomic_exchange_explicit(&m->jitepoch, epoch, memory_order_seq_cst);
+ #ifndef __CYGWIN__
+     STATISTIC(++interps);
+ #endif
+diff --git a/blink/machine.h b/blink/machine.h
+index 970df43..f411a93 100644
+--- a/blink/machine.h
++++ b/blink/machine.h
+@@ -295,6 +295,7 @@ struct System {
+   u16 ldtr;  // segment selectors set by lldt and ltr
+   u16 tr;    // blink doesn't model the ldt or tss beyond this
+   int exitcode;
++  _Atomic(bool) exiting;
+   u32 efer;
+   int pid;
+   unsigned next_tid;
+@@ -371,6 +372,7 @@ struct Machine {               //
+   struct XedMachineMode mode;  // [dup] XED_MACHINE_MODE_REAL etc.
+   bool threaded;               // must use synchronization
+   _Atomic(bool) attention;     // signals main interpreter loop
++  _Atomic(u64) jitepoch;       // of when this wasn't in generated code
+   u32 flags;                   // x86 eflags register
+   i64 stashaddr;               // it's our page overlap buffer
+   union {                      // GENERAL REGISTER FILE
 diff --git a/blink/map.c b/blink/map.c
 index 84f87ec..76c47dc 100644
 --- a/blink/map.c
@@ -1946,6 +2129,62 @@ index 0000000..1778300
 +  return dir;
 +}
 +#endif
+diff --git a/blink/memorymalloc.c b/blink/memorymalloc.c
+index 29e29d1..46e9328 100644
+--- a/blink/memorymalloc.c
++++ b/blink/memorymalloc.c
+@@ -351,6 +351,9 @@ StartOver:
+           pthread_kill(m->thread, SIGSYS);
+         } else {
+           LOGF("kill9'd thread after %d ms", kKillTimeoutMs);
++          // that would end the whole process with a different code
++          if (s->exiting)
++            _Exit(s->exitcode);
+           pthread_kill(m->thread, SIGKILL);
+           dll_remove(&s->machines, e);
+           UNLOCK(&s->machines_lock);
+@@ -435,6 +438,8 @@ struct Machine *NewMachine(struct System *system, struct Machine *parent) {
+   }
+   m->ctid = 0;
+   m->oplen = 0;
++  // it notices the current epoch before it runs anything
++  atomic_store_explicit(&m->jitepoch, kJitQuiescent, memory_order_relaxed);
+   m->system = system;
+   m->mode = system->mode;
+   m->skew = kSkew;
+@@ -539,6 +544,32 @@ bool IsValidAddrSize(i64 virt, i64 size) {
+          virt + size <= 0x800000000000;
+ }
+ 
++#ifdef HAVE_JIT
++// Determines if no thread can be running what was retired at that epoch, and
++// otherwise asks those which may be to come back to the interpreter loop.
++// @assume jit->lock
++bool HaveThreadsLeftJit(struct Jit *jit, u64 epoch) {
++  bool res = true;
++  struct Dll *e;
++  struct Machine *m;
++  struct System *s = (struct System *)((u8 *)jit - offsetof(struct System, jit));
++  // others take these locks in the opposite order
++  if (pthread_mutex_trylock(&s->machines_lock))
++    return false;
++  for (e = dll_first(s->machines); e; e = dll_next(s->machines, e)) {
++    m = MACHINE_CONTAINER(e);
++    // this gets called by the interpreter loop
++    if (m != g_machine &&
++        atomic_load_explicit(&m->jitepoch, memory_order_seq_cst) < epoch) {
++      atomic_store_explicit(&m->attention, true, memory_order_release);
++      res = false;
++    }
++  }
++  UNLOCK(&s->machines_lock);
++  return res;
++}
++#endif
++
+ void InvalidateSystem(struct System *s, bool tlb, bool icache) {
+   struct Dll *e;
+   struct Machine *m;
 diff --git a/blink/recent.c b/blink/recent.c
 new file mode 100644
 index 0000000..40759fd
@@ -2315,7 +2554,7 @@ index f6c060e..da03558 100644
  }
  
 diff --git a/blink/syscall.c b/blink/syscall.c
-index 77bb45d..e0e2e1e 100644
+index 77bb45d..8470d7d 100644
 --- a/blink/syscall.c
 +++ b/blink/syscall.c
 @@ -98,6 +98,13 @@
@@ -2332,7 +2571,31 @@ index 77bb45d..e0e2e1e 100644
  #ifdef HAVE_EPOLL_PWAIT1
  #include <sys/epoll.h>
  #endif
-@@ -593,6 +600,10 @@ static int SysSpawn(struct Machine *m, u64 flags, u64 stack, u64 ptid, u64 ctid,
+@@ -272,6 +279,12 @@ bool CheckInterrupt(struct Machine *m, bool restartable) {
+   int sig, delivered;
+   // an actual i/o call just received EINTR from the kernel
+ HandleSomeMoreInterrupts:
++  // another thread is ending the process, so this must not go on waiting
++  if (atomic_load_explicit(&m->killed, memory_order_acquire)) {
++    m->interrupted = true;
++    errno = EINTR;
++    return true;
++  }
+   // determine if there's any signals pending for our guest
+   Put64(m->ax, -EINTR_LINUX);
+   if ((sig = ConsumeSignal(m, &delivered, &restart))) {
+@@ -369,6 +382,10 @@ _Noreturn void SysExitGroup(struct Machine *m, int rc) {
+     _Exit(rc);
+   } else {
+     THR_LOGF("calling exit(%d)", rc);
++    if (!m->system->trapexit) {
++      m->system->exitcode = rc;
++      m->system->exiting = true;
++    }
+     KillOtherThreads(m->system);
+ #ifdef HAVE_JIT
+     DisableJit(&m->system->jit);  // unmapping exec pages is slow
+@@ -593,6 +610,10 @@ static int SysSpawn(struct Machine *m, u64 flags, u64 stack, u64 ptid, u64 ctid,
    m2->spawn_sigmask = oldss;
    unassert(!pthread_attr_init(&attr));
    unassert(!pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED));
@@ -2343,7 +2606,7 @@ index 77bb45d..e0e2e1e 100644
    // m2 is already in the machines list, where other threads may look up
    // its pthread_t to signal it. so we hold the lock while it's created.
    LOCK(&m->system->machines_lock);
-@@ -703,7 +714,21 @@ static int SysFutexWait(struct Machine *m,  //
+@@ -703,7 +724,21 @@ static int SysFutexWait(struct Machine *m,  //
      if (!(0 <= timeout.tv_nsec && timeout.tv_nsec < 1000000000)) {
        return einval();
      }
@@ -2366,7 +2629,7 @@ index 77bb45d..e0e2e1e 100644
    } else {
      deadline = GetMaxTime();
    }
-@@ -794,13 +819,13 @@ static int SysFutex(struct Machine *m,  //
+@@ -794,13 +829,13 @@ static int SysFutex(struct Machine *m,  //
        return SysFutexWake(m, uaddr, val);
      case FUTEX_WAIT_BITSET_LINUX:
      case FUTEX_WAIT_BITSET_LINUX | FUTEX_CLOCK_REALTIME_LINUX:
@@ -2386,7 +2649,7 @@ index 77bb45d..e0e2e1e 100644
        LOGF("unsupported %s op %#x", "futex", op);
        return einval();
    }
-@@ -1275,6 +1300,8 @@ static i64 SysMmapImpl(struct Machine *m, i64 virt, i64 size, int prot,
+@@ -1275,6 +1310,8 @@ static i64 SysMmapImpl(struct Machine *m, i64 virt, i64 size, int prot,
    }
    if (!IsValidAddrSize(virt, size))
      return einval();
@@ -2395,7 +2658,7 @@ index 77bb45d..e0e2e1e 100644
    if ((flags & MAP_GROWSDOWN_LINUX) &&
        (!(flags & MAP_ANONYMOUS_LINUX) ||
         (flags & MAP_TYPE_LINUX) != MAP_PRIVATE_LINUX)) {
-@@ -1640,6 +1667,9 @@ static int SysSocket(struct Machine *m, i32 family, i32 type, i32 protocol) {
+@@ -1640,6 +1677,9 @@ static int SysSocket(struct Machine *m, i32 family, i32 type, i32 protocol) {
    int lim, flags, fildes;
    flags = type & (SOCK_NONBLOCK_LINUX | SOCK_CLOEXEC_LINUX);
    type &= ~(SOCK_NONBLOCK_LINUX | SOCK_CLOEXEC_LINUX);
@@ -2405,7 +2668,7 @@ index 77bb45d..e0e2e1e 100644
    if ((type = XlatSocketType(type)) == -1)
      return -1;
    if ((family = XlatSocketFamily(family)) == -1)
-@@ -1807,6 +1837,8 @@ static int SysSocketName(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+@@ -1807,6 +1847,8 @@ static int SysSocketName(struct Machine *m, i32 fildes, i64 sockaddr_addr,
  }
  
  static int SysGetsockname(struct Machine *m, int fd, i64 aa, i64 asa) {
@@ -2414,7 +2677,7 @@ index 77bb45d..e0e2e1e 100644
    return SysSocketName(m, fd, aa, asa, VfsGetsockname);
  }
  
-@@ -1901,6 +1933,10 @@ static int SysAccept4(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+@@ -1901,6 +1943,10 @@ static int SysAccept4(struct Machine *m, i32 fildes, i64 sockaddr_addr,
        VfsClose(newfd);
        newfd = emfile();
      } else {
@@ -2425,7 +2688,7 @@ index 77bb45d..e0e2e1e 100644
        FixupSock(newfd, flags);
        LOCK(&m->system->fds.lock);
        if (!(fd = GetFd(&m->system->fds, fildes)) ||
-@@ -2115,6 +2151,8 @@ static i64 SysSendto(struct Machine *m,  //
+@@ -2115,6 +2161,8 @@ static i64 SysSendto(struct Machine *m,  //
    struct msghdr msg;
    int len, hostflags;
    struct sockaddr_storage ss;
@@ -2434,7 +2697,7 @@ index 77bb45d..e0e2e1e 100644
    LOCK(&m->system->fds.lock);
    if ((fd = GetFd(&m->system->fds, fildes))) {
      socktype = fd->socktype;
-@@ -2304,7 +2342,10 @@ static i64 SysRecvmsg(struct Machine *m, i32 fildes, i64 msgaddr, i32 flags) {
+@@ -2304,7 +2352,10 @@ static i64 SysRecvmsg(struct Machine *m, i32 fildes, i64 msgaddr, i32 flags) {
          return -1;
        }
  #endif
@@ -2446,7 +2709,7 @@ index 77bb45d..e0e2e1e 100644
          StoreSockaddr(m, Read64(gm.name),
                        msgaddr + offsetof(struct msghdr_linux, namelen),
                        (struct sockaddr *)&addr, msg.msg_namelen);
-@@ -2446,6 +2487,8 @@ static int SysConnectBind(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+@@ -2446,6 +2497,8 @@ static int SysConnectBind(struct Machine *m, i32 fildes, i64 sockaddr_addr,
  }
  
  static int SysBind(struct Machine *m, int fd, i64 aa, u32 as) {
@@ -2455,7 +2718,7 @@ index 77bb45d..e0e2e1e 100644
    return SysConnectBind(m, fd, aa, as, VfsBind);
  }
  
-@@ -2577,6 +2620,39 @@ static int SetsockoptTimeout(struct Machine *m, i32 fildes, int sysoptname,
+@@ -2577,6 +2630,39 @@ static int SetsockoptTimeout(struct Machine *m, i32 fildes, int sysoptname,
    return rc;
  }
  
@@ -2495,7 +2758,7 @@ index 77bb45d..e0e2e1e 100644
  static int SysSetsockopt(struct Machine *m, i32 fildes, i32 level, i32 optname,
                           i64 optvaladdr, u32 optvalsize) {
    void *optval;
-@@ -2601,6 +2677,19 @@ static int SysSetsockopt(struct Machine *m, i32 fildes, i32 level, i32 optname,
+@@ -2601,6 +2687,19 @@ static int SysSetsockopt(struct Machine *m, i32 fildes, i32 level, i32 optname,
    }
    if (optvalsize > 256)
      return einval();
@@ -2515,7 +2778,7 @@ index 77bb45d..e0e2e1e 100644
    if (XlatSocketLevel(level, &syslevel) == -1)
      return -1;
    if ((sysoptname = XlatSocketOptname(level, optname)) == -1)
-@@ -3858,6 +3947,8 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
+@@ -3858,6 +3957,8 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
    const char *path;
  #ifdef DISABLE_VFS
    const char *exe;
@@ -2524,7 +2787,7 @@ index 77bb45d..e0e2e1e 100644
  #endif
    // This system call raises EINVAL when "bufsiz is not positive."
    // ──Quoth the Linux Programmer's Manual § readlink(2). Some libc
-@@ -3868,6 +3959,18 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
+@@ -3868,6 +3969,18 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
      return -1;
  #ifdef DISABLE_VFS
    // the host either lacks /proc or will tell us the path of blink
@@ -2543,7 +2806,48 @@ index 77bb45d..e0e2e1e 100644
    if (!strcmp(path, "/proc/self/exe") && (exe = m->system->elf.exe)) {
      rc = MIN(strlen(exe), (size_t)bufsiz);
      if (CopyToUserWrite(m, bufaddr, (void *)exe, rc) == -1)
-@@ -5257,12 +5360,17 @@ static i32 Select(struct Machine *m,          //
+@@ -5171,6 +5284,17 @@ static int SaveFdSet(struct Machine *m, int nfds, const fd_set *fds, i64 addr) {
+   return CopyToUserWrite(m, addr, p, FD_SETSIZE_LINUX / 8);
+ }
+ 
++// Waits until one of these may be ready, or the time is over, whichever is
++// first.  Returns whether something was ready.
++static bool WaitForFds(struct pollfd *fds, long n, struct timespec wait) {
++  int ms = ConvertTimeToInt(ToMilliseconds(wait));
++  if (!ms) {
++    nanosleep(&wait, 0);
++    return false;
++  }
++  return poll(fds, n, ms) > 0;
++}
++
+ static i32 Select(struct Machine *m,          //
+                   i32 nfds,                   //
+                   i64 readfds_addr,           //
+@@ -5184,6 +5308,9 @@ static i32 Select(struct Machine *m,          //
+   fd_set readfds, writefds, exceptfds, readyreadfds, readywritefds,
+       readyexceptfds;
+   struct pollfd hfds[1];
++  struct pollfd all[FD_SETSIZE];
++  bool woken = false;
++  long n;
+   struct timespec now, wait, remain, deadline = {0};
+   struct Fd *fd;
+   int (*poll_impl)(struct pollfd *, nfds_t, int);
+@@ -5230,6 +5357,7 @@ static i32 Select(struct Machine *m,          //
+       break;
+     }
+     rc = 0;
++    n = 0;
+     for (fildes = 0; fildes < nfds; ++fildes) {
+       if (!FD_ISSET(fildes, &readfds) && !FD_ISSET(fildes, &writefds) &&
+           !FD_ISSET(fildes, &exceptfds)) {
+@@ -5253,16 +5381,22 @@ static i32 Select(struct Machine *m,          //
+         hfds[0].events = ((FD_ISSET(fildes, &readfds) ? POLLIN : 0) |
+                           (FD_ISSET(fildes, &writefds) ? POLLOUT : 0) |
+                           (FD_ISSET(fildes, &exceptfds) ? POLLPRI : 0));
++        all[n++] = hfds[0];
+         switch (poll_impl(hfds, 1, 0)) {
            case 0:
              break;
            case 1:
@@ -2563,7 +2867,64 @@ index 77bb45d..e0e2e1e 100644
                ++rc;
                FD_SET(fildes, &readywritefds);
                FD_CLR(fildes, &writefds);
-@@ -5469,6 +5577,8 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+@@ -5298,7 +5432,13 @@ static i32 Select(struct Machine *m,          //
+     } else {
+       wait = FromMilliseconds(kPollingMs);
+     }
+-    nanosleep(&wait, 0);
++    if (woken) {
++      // what the system says is ready isn't to linux
++      nanosleep(&wait, 0);
++      woken = false;
++    } else {
++      woken = WaitForFds(all, n, wait);
++    }
+   }
+   if (sigmaskp_guest) {
+     m->sigmask = oldmask_guest;
+@@ -5427,13 +5567,17 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+   u64 gfdssize;
+   struct Fd *fd;
+   int fildes, rc, ev;
++  bool woken = false;
+   struct pollfd hfds[1];
++  struct pollfd *all;
+   struct pollfd_linux *gfds;
+   struct timespec now, wait, remain;
+   int (*poll_impl)(struct pollfd *, nfds_t, int);
+   if (!ckd_mul(&gfdssize, nfds, sizeof(struct pollfd_linux)) &&
+       gfdssize <= 0x7ffff000) {
+-    if ((gfds = (struct pollfd_linux *)AddToFreeList(m, malloc(gfdssize)))) {
++    if ((gfds = (struct pollfd_linux *)AddToFreeList(m, malloc(gfdssize))) &&
++        (all = (struct pollfd *)AddToFreeList(
++             m, malloc((nfds + 1) * sizeof(*all))))) {
+       rc = 0;
+       CopyFromUserRead(m, gfds, fdsaddr, gfdssize);
+       for (;;) {
+@@ -5444,6 +5588,12 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+             break;
+           }
+           fildes = Read32(gfds[i].fd);
++          ev = Read16(gfds[i].events);
++          all[i].fd = fildes;
++          all[i].events = (((ev & POLLIN_LINUX) ? POLLIN : 0) |
++                           ((ev & POLLOUT_LINUX) ? POLLOUT : 0) |
++                           ((ev & POLLPRI_LINUX) ? POLLPRI : 0));
++          all[i].revents = 0;
+           if (fildes < 0) {
+             // linux ignores negative fds, which lets callers disable
+             // entries in their array without having to remove them
+@@ -5460,15 +5610,14 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+           UNLOCK(&m->system->fds.lock);
+           if (fd) {
+             hfds[0].fd = fildes;
+-            ev = Read16(gfds[i].events);
+-            hfds[0].events = (((ev & POLLIN_LINUX) ? POLLIN : 0) |
+-                              ((ev & POLLOUT_LINUX) ? POLLOUT : 0) |
+-                              ((ev & POLLPRI_LINUX) ? POLLPRI : 0));
++            hfds[0].events = all[i].events;
+             switch (poll_impl(hfds, 1, 0)) {
+               case 0:
                  Write16(gfds[i].revents, 0);
                  break;
                case 1:
@@ -2572,7 +2933,22 @@ index 77bb45d..e0e2e1e 100644
                  ++rc;
                  ev = 0;
                  if (hfds[0].revents & POLLIN)
-@@ -6277,7 +6387,7 @@ static int SysEpollWait(struct Machine *m, i32 epfd, i64 eventsaddr,
+@@ -5522,7 +5671,13 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+         if (CompareTime(remain, wait) < 0) {
+           wait = remain;
+         }
+-        nanosleep(&wait, 0);
++        if (woken) {
++          // what the system says is ready isn't to linux
++          nanosleep(&wait, 0);
++          woken = false;
++        } else {
++          woken = WaitForFds(all, nfds, wait);
++        }
+       }
+       if (rc != -1) {
+         CopyToUserWrite(m, fdsaddr, gfds, nfds * sizeof(*gfds));
+@@ -6277,7 +6432,7 @@ static int SysEpollWait(struct Machine *m, i32 epfd, i64 eventsaddr,
  
  void OpSyscall(P) {
    size_t mark;
@@ -2581,7 +2957,7 @@ index 77bb45d..e0e2e1e 100644
    unassert(!m->nofault);
    if (Get64(m->ax) == 0xE4) {
      // clock_gettime() is
-@@ -6285,6 +6395,7 @@ void OpSyscall(P) {
+@@ -6285,6 +6440,7 @@ void OpSyscall(P) {
      //   2) latency sensitive, and
      //   3) usually implemented as a VDSO.
      // Therefore we exempt it from system call tracing.
@@ -2589,7 +2965,18 @@ index 77bb45d..e0e2e1e 100644
      ax = SysClockGettime(m, Get64(m->di), Get64(m->si));
      Put64(m->ax, ax != -1 ? ax : -(XlatErrno(errno) & 0xfff));
      return;
-@@ -6314,6 +6425,8 @@ void OpSyscall(P) {
+@@ -6304,6 +6460,10 @@ void OpSyscall(P) {
+   // adding locking logic to the tranlation lookaside buffer, we need to
+   // ensure any memory references the system call performs will tlb miss
+   m->insyscall = true;
++#ifdef HAVE_JIT
++  // this may take long, and signal handlers don't use generated code
++  atomic_store_explicit(&m->jitepoch, kJitQuiescent, memory_order_release);
++#endif
+   if (!m->sysdepth++) {
+     atomic_store_explicit(&m->invalidated, true, memory_order_relaxed);
+   }
+@@ -6314,6 +6474,8 @@ void OpSyscall(P) {
    mark = m->freelist.n;
    m->interrupted = false;
    ax = Get64(m->ax);
@@ -2598,7 +2985,16 @@ index 77bb45d..e0e2e1e 100644
    di = Get64(m->di);
    si = Get64(m->si);
    dx = Get64(m->dx);
-@@ -6520,6 +6633,17 @@ void OpSyscall(P) {
+@@ -6412,7 +6574,7 @@ void OpSyscall(P) {
+     SYSCALL(2, 0x09E, "arch_prctl", SysArchPrctl, STRACE_2);
+     SYSCALL(2, 0x0A0, "setrlimit", SysSetrlimit, STRACE_SETRLIMIT);
+     SYSCALL(0, 0x0A2, "sync", SysSync, STRACE_SYNC);
+-    SYSCALL(2, 0x0A8, "getcpu", SysGetCpu, STRACE_GETCPU);
++    SYSCALL(2, 0x135, "getcpu", SysGetCpu, STRACE_GETCPU);
+     SYSCALL(3, 0x0D9, "getdents", SysGetdents, STRACE_3);
+     SYSCALL(1, 0x0DA, "set_tid_address", SysSetTidAddress, STRACE_1);
+     SYSCALL(4, 0x0DD, "fadvise", SysFadvise, STRACE_4);
+@@ -6520,6 +6682,17 @@ void OpSyscall(P) {
      SYSCALL(5, 0x147, "preadv2", SysPreadv2, STRACE_PREADV2);
      SYSCALL(5, 0x148, "pwritev2", SysPwritev2, STRACE_PWRITEV2);
      SYSCALL(3, 0x1B4, "close_range", SysCloseRange, STRACE_3);
@@ -2616,7 +3012,7 @@ index 77bb45d..e0e2e1e 100644
  #ifdef HAVE_EPOLL_PWAIT1
      SYSCALL(1, 0x0D5, "epoll_create", SysEpollCreate, STRACE_1);
      SYSCALL(1, 0x123, "epoll_create1", SysEpollCreate1, STRACE_1);
-@@ -6564,9 +6688,32 @@ void OpSyscall(P) {
+@@ -6564,9 +6737,32 @@ void OpSyscall(P) {
        ax = enosys();
        break;
    }
@@ -2649,6 +3045,19 @@ index 77bb45d..e0e2e1e 100644
    unassert(--m->sysdepth >= 0);
    CollectPageLocks(m);
    unassert(!m->pagelocks.i || m->sysdepth);
+diff --git a/blink/tunables.h b/blink/tunables.h
+index 87a920e..cab5b2f 100644
+--- a/blink/tunables.h
++++ b/blink/tunables.h
+@@ -58,7 +58,7 @@ extern int64_t g_skew;
+ #define kKillTimeoutMs 2000  // time threads get to exit before SIGKILL
+ #define kBusCount      256   // # load balanced semaphores in virtual bus
+ #define kBusRegion     128   // 16 is sufficient for 8-byte loads/stores
+-#define kFutexMax      100
++#define kFutexMax      1024
+ #define kRedzoneSize   128
+ #define kSmcQueueSize  32
+ #define kMaxMapSize    (UINT64_C(8) * 1024 * 1024 * 1024)
 diff --git a/blink/uop.c b/blink/uop.c
 index 62f7dd9..d0dce4c 100644
 --- a/blink/uop.c

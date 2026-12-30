@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, soloist, tour]
+        part: [tests, soloist, tour, streaming]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

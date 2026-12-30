@@ -65,6 +65,7 @@ NSString *const MZPlayerDidFailNotification = @"MZPlayerDidFail";
 #pragma mark Connection
 
 - (void)connectionDidOpen:(MZConnection *)connection {
+    if (_isLocal) [[MZSoloist shared] note:@"== connected"];
     if (connection == _connection) [_controller didConnect:MZMonotonicTime()];
 }
 
@@ -75,13 +76,36 @@ NSString *const MZPlayerDidFailNotification = @"MZPlayerDidFail";
     [_controller didDisconnect:problem ?: reason isFinal:problem != nil now:MZMonotonicTime()];
 }
 
+/// The parts of a message that tell how playing goes.  Items are told apart by the end of
+/// their URI, as the report is not about what somebody listens to.
+static NSString *MZDescribe(NSDictionary *message) {
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *key in @[@"type", @"command", @"status", @"message", @"position_ms", @"is_active", @"logged_in", @"volume", @"enabled"]) {
+        if (message[key] && !([key isEqual:@"type"] && message[@"command"])) [parts addObject:[NSString stringWithFormat:@"%@", message[key]]];
+    }
+    NSDictionary *item = MZDictionary(message, @"item"), *position = MZDictionary(message, @"position");
+    NSString *uri = MZString(message, @"uri") ?: MZString(item, @"uri");
+    if (uri) [parts addObject:[@"item \u2026" stringByAppendingString:[uri substringFromIndex:MAX(4, [uri length]) - 4]]];
+    NSNumber *length = MZNumber(MZDictionary(MZDictionary(item, @"decorations"), @"playback"), @"duration_ms");
+    if (item) [parts addObject:[NSString stringWithFormat:@"of %@ ms", length]];
+    if (position) {
+        double age = [[NSDate date] timeIntervalSince1970] * 1000 - [MZNumber(position, @"timestamp_ms") doubleValue];
+        [parts addObject:[NSString stringWithFormat:@"at %@ ms, %.0f ms ago, speed %@", position[@"position_ms"], age, position[@"speed"]]];
+    }
+    return [parts componentsJoinedByString:@" "];
+}
+
 - (void)connection:(MZConnection *)connection didReceive:(NSDictionary *)message {
+    if (_isLocal) [[MZSoloist shared] note:[@"< " stringByAppendingString:MZDescribe(message)]];
     if (connection == _connection) [_controller didReceive:message now:MZMonotonicTime()];
 }
 
 #pragma mark Controller
 
-- (void)controller:(MZController *)controller sendMessage:(NSDictionary *)message { [_connection send:message]; }
+- (void)controller:(MZController *)controller sendMessage:(NSDictionary *)message {
+    if (_isLocal) [[MZSoloist shared] note:[@"> " stringByAppendingString:MZDescribe(message)]];
+    [_connection send:message];
+}
 
 - (void)controllerDidChange:(MZController *)controller {
     BOOL needsTimer = controller.track != nil;
@@ -106,6 +130,7 @@ NSString *const MZPlayerDidFailNotification = @"MZPlayerDidFail";
 }
 
 - (void)controller:(MZController *)controller didFail:(NSString *)reason {
+    if (_isLocal) [[MZSoloist shared] note:@"== told the user that this failed"];
     [self post:MZPlayerDidFailNotification info:@{@"reason": reason}];
 }
 

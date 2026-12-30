@@ -21,6 +21,8 @@ static const NSTimeInterval MZConnectTimeout = 45;
 static const NSTimeInterval MZPreviousThreshold = 3;
 /// How long to believe that Soloist will do as it was told.
 static const NSTimeInterval MZWishTimeout = 3;
+/// Soloist can have continued this long before it tells.
+static const NSTimeInterval MZReportDelay = 2;
 
 typedef NS_ENUM(NSInteger, MZLink) { MZLinkDisconnected, MZLinkLoggedOut, MZLinkReady };
 typedef NS_ENUM(NSInteger, MZStatus) { MZStatusIdle, MZStatusPlaying, MZStatusPaused, MZStatusBuffering };
@@ -39,6 +41,8 @@ typedef struct {
     double milliseconds;
     double timestamp;
     double speed;
+    /// When it was received, on our clock.
+    NSTimeInterval received;
 } MZPosition;
 
 /// The track that we have told Soloist to play.
@@ -51,6 +55,9 @@ typedef struct {
 @property (nonatomic) NSTimeInterval duration;
 @property (nonatomic) NSTimeInterval since;
 @property (nonatomic) NSTimeInterval lastCheck;
+/// The track cannot have come further than `limit` at `limitAt`.
+@property (nonatomic) NSTimeInterval limit;
+@property (nonatomic) NSTimeInterval limitAt;
 @property (nonatomic, copy) NSString *previousURI;
 @property (nonatomic) BOOL isAccepted;
 /// Given to Soloist to continue with.
@@ -63,6 +70,11 @@ typedef struct {
 
 @implementation MZCurrent
 - (BOOL)isNearEnd:(NSTimeInterval)now { return self.nearEndAt > 0 && now - self.nearEndAt < MZRecent; }
+- (NSTimeInterval)limit:(NSTimeInterval)now { return self.limit + (now - self.limitAt) * MAX(1, _position.speed); }
+- (void)setLimit:(NSTimeInterval)limit now:(NSTimeInterval)now {
+    self.limit = limit;
+    self.limitAt = now;
+}
 @end
 
 @implementation MZController {
@@ -144,7 +156,7 @@ typedef struct {
 }
 
 - (NSTimeInterval)resolve:(MZPosition)position duration:(NSTimeInterval)duration now:(NSTimeInterval)now {
-    double elapsed = MAX(0, [self serverTime:now] - position.timestamp);
+    double elapsed = MAX((now - position.received) * 1000, [self serverTime:now] - position.timestamp);
     NSTimeInterval result = MAX(0, (position.milliseconds + elapsed * position.speed) / 1000);
     return duration > 0 ? MIN(result, duration) : result;
 }
@@ -152,7 +164,9 @@ typedef struct {
 - (NSTimeInterval)positionAt:(NSTimeInterval)now {
     if (!_current) return _external ? [self resolve:_externalPosition duration:_external.duration now:now] : 0;
     if (_current.phase == MZPhaseWaiting || _current.phase == MZPhaseStarting) return 0;
-    return [self resolve:_current->_position duration:_current.duration now:now];
+    // The clock of Soloist can jump when it learns the time from Spotify.  A track
+    // that seems to be over because of that would make us start the next one.
+    return MIN([self resolve:_current->_position duration:_current.duration now:now], [_current limit:now]);
 }
 
 - (void)changed { [self.delegate controllerDidChange:self]; }
@@ -328,6 +342,7 @@ typedef struct {
     NSNumber *milliseconds = MZNumber(MZDictionary(MZDictionary(entity, @"decorations"), @"playback"), @"duration_ms");
     NSTimeInterval duration = [milliseconds doubleValue] / 1000;
 
+    // It may not know that yet.
     if (_current.phase == MZPhaseWaiting) return;
     if (_current.phase == MZPhaseStarting) {
         if (![self isReported:uri as:_current.track.uri]) {
@@ -335,11 +350,11 @@ typedef struct {
             if (!_current.isAccepted || [uri isEqual:_current.previousURI]) return;
             _aliases[_current.track.uri] = uri;
         }
-        _current.duration = duration;
+        _current.duration = duration > 0 ? duration : _current.track.duration;
         return;
     }
     if ([self isReported:uri as:_current.track.uri]) {
-        if (milliseconds) _current.duration = duration;
+        if (duration > 0) _current.duration = duration;
         return;
     }
 
@@ -370,7 +385,7 @@ typedef struct {
 - (void)showExternal:(NSDictionary *)entity {
     if (_ignoredURI) return;
     _external = [MZTrack trackWithEntity:entity];
-    _externalPosition = (MZPosition){0, 0, 0};
+    _externalPosition = (MZPosition){0, 0, 0, 0};
     [self changed];
 }
 
@@ -380,6 +395,7 @@ typedef struct {
         [MZNumber(json, @"position_ms") doubleValue],
         [MZNumber(json, @"timestamp_ms") doubleValue],
         [MZNumber(json, @"speed") doubleValue],
+        now,
     };
     [self observeClock:position.timestamp now:now];
     if (!_current) {
@@ -390,6 +406,8 @@ typedef struct {
     BOOL hasRestarted = _current.phase == MZPhasePlaying && [_current isNearEnd:now]
         && position.milliseconds < MZPreviousThreshold * 1000 && position.speed > 0
         && [_current.queued isEqual:_current.track];
+    // Others can move it, too.  Before it starts, this is about the previous track.
+    if ([self isReported:_reportedURI as:_current.track.uri]) [_current setLimit:MAX([_current limit:now], position.milliseconds / 1000) now:now];
     _current->_position = position;
     if (hasRestarted) [self advance:_current.duration now:now];
 }
@@ -501,8 +519,9 @@ typedef struct {
     MZCurrent *current = [MZCurrent new];
     current.track = _queue.current;
     current.phase = MZPhasePlaying;
-    current.duration = duration;
-    current->_position = (MZPosition){0, [self serverTime:now], 1};
+    current.duration = duration > 0 ? duration : current.track.duration;
+    current->_position = (MZPosition){0, [self serverTime:now], 1, now};
+    [current setLimit:MZReportDelay now:now];
     _current = current;
     [self changed];
 }
@@ -532,6 +551,7 @@ typedef struct {
 - (void)startCurrent:(MZTrack *)queued now:(NSTimeInterval)now {
     _current.phase = MZPhaseStarting;
     _current.since = _current.lastCheck = now;
+    [_current setLimit:0 now:now];
     _current.previousURI = _reportedURI;
     _reportedURI = nil;
 
@@ -631,13 +651,17 @@ typedef struct {
     if (_current) {
         _current->_position.milliseconds = milliseconds;
         _current->_position.timestamp = [self serverTime:now];
+        _current->_position.received = now;
+        [_current setLimit:milliseconds / 1000 now:now];
         _current.nearEndAt = 0;
         _current.endedAt = 0;
     } else {
         _externalPosition.milliseconds = milliseconds;
         _externalPosition.timestamp = [self serverTime:now];
+        _externalPosition.received = now;
     }
-    [self send:@"seek" key:@"position_ms" value:@((long long)milliseconds)];
+    // Soloist answers this with the new position, so it never becomes confirmed.
+    [self.delegate controller:self sendMessage:@{@"type": @"command", @"command": @"seek", @"position_ms": @((long long)milliseconds)}];
     [self changed];
 }
 

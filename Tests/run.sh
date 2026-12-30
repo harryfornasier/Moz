@@ -1,11 +1,12 @@
 #!/bin/bash
 # Runs the tests on a Mac, after `Scripts/build.sh --tests`.
 #
-# usage: Tests/run.sh [tests] [tour] [soloist]
+# usage: Tests/run.sh [tests] [tour] [soloist] [streaming]
 #
 #   tests      everything but the windows, against mock.py
 #   tour       opens the app, clicks through it, and puts pictures into build/pictures
 #   soloist    downloads Soloist, and runs it with the translator
+#   streaming  runs programs that do the same as Soloist does while it plays, with the translator
 set -uo pipefail
 cd "$(dirname "$0")/.."
 BUILD=$PWD/build
@@ -18,7 +19,26 @@ MOCK=$!
 WATCHDOG=$!
 trap 'kill $WATCHDOG $MOCK 2>/dev/null; wait $MOCK 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 50); do curl -s http://127.0.0.1:9191/log > /dev/null && break; sleep 0.1; done
-[ $# -gt 0 ] || set -- tests tour soloist
+[ $# -gt 0 ] || set -- tests tour soloist streaming
+
+# Runs a Linux program from build/tests/linux.
+translated() {
+    local name=$1
+    shift
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt BLINK_OVERLAYS=":$BUILD/Moz.app/Contents/Resources/Soloist/linux" \
+        "$BUILD/Moz.app/Contents/Resources/Soloist/blink" -L "$WORK/$name.log" "$@"
+}
+
+# Downloads a file from where Soloist gets its music, like it does that: first the start, and
+# the rest over the same connection, slower than it could arrive.
+download() {
+    local url=https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz linux=$BUILD/tests/linux
+    curl -fsS -r 0-6000000 -o "$WORK/expected" "$url" || return
+    # shellcheck disable=SC2054
+    translated curl "$linux/ld-linux-x86-64.so.2" --library-path "$linux" "$linux/curl" -fsS -m 60 -r 0-131071 "$url" \
+        --next -fsS -m 60 --limit-rate 1M -r 131072-6000000 "$url" > "$WORK/actual" || return
+    cmp "$WORK/expected" "$WORK/actual" && echo "downloaded $(wc -c < "$WORK/actual") bytes"
+}
 
 mocked() {
     "$@" -supportDirectory "$WORK/$RANDOM" -apiURL http://127.0.0.1:9191 -accountsURL http://127.0.0.1:9191 \
@@ -39,6 +59,11 @@ for part in "$@"; do
             grep -q '^0 failures' "$WORK/tour.log" || FAILED=1 ;;
         soloist) "$BUILD/tests/MZSoloistTest" "$BUILD/Moz.app/Contents/Resources/Soloist" "$WORK/soloist" \
             -certificatePath "$BUILD/libraries/cacert.pem" -supportDirectory "$WORK/support" || FAILED=1 ;;
+        streaming)
+            for kind in files network code; do
+                translated "$kind" "$BUILD/tests/linux/streaming" "$kind" || { FAILED=1; tail -n 40 "$WORK/$kind.log"; }
+            done
+            download || { FAILED=1; tail -n 40 "$WORK/curl.log"; } ;;
     esac
 done
 exit $FAILED
