@@ -80,6 +80,9 @@ static NSString *MZDay(NSString *date) {
 
 - (NSUInteger)hash { return [self.uri hash]; }
 
+/// Cells of tables copy what they show.
+- (id)copyWithZone:(NSZone *)zone { return self; }
+
 - (NSString *)description { return [NSString stringWithFormat:@"<%@ %@ %@>", [self class], self.uri, self.name]; }
 
 @end

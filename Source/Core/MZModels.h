@@ -3,7 +3,7 @@
 /// What the Web API returns, reduced to what Moz shows.  All of them can be turned
 /// back into the same form with `JSON`, for the caches on disk.
 
-@interface MZItem : NSObject
+@interface MZItem : NSObject <NSCopying>
 @property (nonatomic, copy) NSString *uri;
 @property (nonatomic, copy) NSString *name;
 /// Dictionaries with "url" and "width", largest first.
