@@ -1861,10 +1861,18 @@ index 3e35e22..e1e6867 100644
      STATISTIC(++interps);
  #endif
 diff --git a/blink/machine.h b/blink/machine.h
-index 970df43..f411a93 100644
+index 970df43..f4a5b33 100644
 --- a/blink/machine.h
 +++ b/blink/machine.h
-@@ -295,6 +295,7 @@ struct System {
+@@ -93,6 +93,7 @@
+ #define PAGE_V     0x0000000000000001  // valid
+ #define PAGE_RW    0x0000000000000002  // writeable
+ #define PAGE_U     0x0000000000000004  // permit ring3 access or read protect
++#define PAGE_SHARE 0x0000000000000010  // is MAP_SHARED (PCD on real cpus)
+ #define PAGE_PS    0x0000000000000080  // IsPage (PDPTE/PDE) or PAT (PT)
+ #define PAGE_G     0x0000000000000100  // global
+ #define PAGE_RSRV  0x0000000000000200  // PAGE_TA bits havent been chosen yet
+@@ -295,6 +296,7 @@ struct System {
    u16 ldtr;  // segment selectors set by lldt and ltr
    u16 tr;    // blink doesn't model the ldt or tss beyond this
    int exitcode;
@@ -1872,7 +1880,7 @@ index 970df43..f411a93 100644
    u32 efer;
    int pid;
    unsigned next_tid;
-@@ -371,6 +372,7 @@ struct Machine {               //
+@@ -371,6 +373,7 @@ struct Machine {               //
    struct XedMachineMode mode;  // [dup] XED_MACHINE_MODE_REAL etc.
    bool threaded;               // must use synchronization
    _Atomic(bool) attention;     // signals main interpreter loop
@@ -1880,6 +1888,14 @@ index 970df43..f411a93 100644
    u32 flags;                   // x86 eflags register
    i64 stashaddr;               // it's our page overlap buffer
    union {                      // GENERAL REGISTER FILE
+@@ -583,6 +586,7 @@ void SetReadAddr(struct Machine *, i64, u32);
+ void SetWriteAddr(struct Machine *, i64, u32);
+ int SyncVirtual(struct System *, i64, i64, int);
+ int ProtectVirtual(struct System *, i64, i64, int, bool);
++void DiscardVirtual(struct System *, i64, i64);
+ bool IsFullyMapped(struct System *, i64, i64);
+ bool IsFullyUnmapped(struct System *, i64, i64);
+ int GetProtection(u64);
 diff --git a/blink/map.c b/blink/map.c
 index 84f87ec..76c47dc 100644
 --- a/blink/map.c
@@ -2166,7 +2182,7 @@ index 0000000..1778300
 +}
 +#endif
 diff --git a/blink/memorymalloc.c b/blink/memorymalloc.c
-index 29e29d1..46e9328 100644
+index 29e29d1..73ea0ce 100644
 --- a/blink/memorymalloc.c
 +++ b/blink/memorymalloc.c
 @@ -351,6 +351,9 @@ StartOver:
@@ -2221,6 +2237,73 @@ index 29e29d1..46e9328 100644
  void InvalidateSystem(struct System *s, bool tlb, bool icache) {
    struct Dll *e;
    struct Machine *m;
+@@ -1006,6 +1037,10 @@ i64 ReserveVirtual(struct System *s, i64 virt, i64 size, u64 flags, int fd,
+   MEM_LOGF("reserving virtual [%#" PRIx64 ",%#" PRIx64 ") w/ %" PRId64 " kb",
+            virt, virt + size, size / 1024);
+ 
++  if (shared) {
++    flags |= PAGE_SHARE;
++  }
++
+   // create a filemap object
+   if (fd != -1 && !(flags & PAGE_FILE)) {
+     flags |= PAGE_FILE;
+@@ -1259,6 +1294,55 @@ bool IsFullyUnmapped(struct System *s, i64 virt, i64 size) {
+   return true;
+ }
+ 
++// replacing the memory rather than clearing it also gives it back to the host
++static void DiscardHostMemory(i64 virt, i64 size, u64 key) {
++  int prot = DetermineHostProtection(GetProtection(key));
++  if (Mmap(ToHost(virt), size, prot, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS_,
++           -1, 0, "discard") == MAP_FAILED &&
++      (key & PAGE_RW)) {
++    memset(ToHost(virt), 0, size);
++  }
++}
++
++// makes private anonymous memory read as zeroes again, which is what linux
++// does for MADV_DONTNEED. other kinds of memory are left as they are
++void DiscardVirtual(struct System *s, i64 virt, i64 size) {
++  u8 *mi;
++  i64 end, run;
++  u64 i, pt, runkey, key;
++  const u64 bits = PAGE_U | PAGE_RW | PAGE_XD;
++  run = virt;
++  runkey = 0;
++  for (end = virt + size; virt < end; virt += (u64)1 << i) {
++    for (pt = s->cr3, i = 39;; i -= 9) {
++      mi = GetPageAddress(s, pt, i == 39) + ((virt >> i) & 511) * 8;
++      pt = LoadPte(mi);
++      if (!(pt & PAGE_V) || i == 12)
++        break;
++    }
++    key = 0;
++    if ((pt & PAGE_V) && (pt & PAGE_HOST) && !(pt & PAGE_RSRV) &&
++        !(pt & (PAGE_FILE | PAGE_SHARE)) && (pt & PAGE_XD)) {
++      if ((pt & PAGE_MAP) && !(pt & PAGE_MUG) && FLAG_pagesize == 4096) {
++        key = PAGE_V | (pt & bits);
++      } else if ((pt & PAGE_RW) || !(pt & PAGE_MAP)) {
++        memset(FindHostPage(pt), 0, 4096);
++      }
++    }
++    if (key != runkey) {
++      if (runkey)
++        DiscardHostMemory(run, virt - run, runkey);
++      run = virt;
++      runkey = key;
++    }
++    // unmapped intervals might end within the first page of the next one
++    if (!(pt & PAGE_V))
++      virt &= -((u64)1 << i);
++  }
++  if (runkey)
++    DiscardHostMemory(run, end - run, runkey);
++}
++
+ int ProtectVirtual(struct System *s, i64 virt, i64 size, int prot,
+                    bool hostonly) {
+   u8 *mi;
 diff --git a/blink/recent.c b/blink/recent.c
 new file mode 100644
 index 0000000..40759fd
@@ -2590,7 +2673,7 @@ index f6c060e..da03558 100644
  }
  
 diff --git a/blink/syscall.c b/blink/syscall.c
-index 77bb45d..46e5fb9 100644
+index 77bb45d..a86cb04 100644
 --- a/blink/syscall.c
 +++ b/blink/syscall.c
 @@ -98,6 +98,13 @@
@@ -2685,7 +2768,27 @@ index 77bb45d..46e5fb9 100644
        LOGF("unsupported %s op %#x", "futex", op);
        return einval();
    }
-@@ -1275,6 +1310,8 @@ static i64 SysMmapImpl(struct Machine *m, i64 virt, i64 size, int prot,
+@@ -1146,7 +1181,19 @@ static int SysMadvise(struct Machine *m, i64 addr, u64 len, int advice) {
+     case MADV_RANDOM_LINUX:
+     case MADV_SEQUENTIAL_LINUX:
+     case MADV_WILLNEED_LINUX:
++      return 0;
+     case MADV_DONTNEED_LINUX:
++      if ((addr & 4095) || len > NUMERIC_MAX(i64) - 4095)
++        return einval();
++      if (!(len = ROUNDUP(len, 4096)))
++        return 0;
++      if (!IsValidAddrSize(addr, len))
++        return einval();
++      BEGIN_NO_PAGE_FAULTS;
++      LOCK(&m->system->mmap_lock);
++      DiscardVirtual(m->system, addr, len);
++      UNLOCK(&m->system->mmap_lock);
++      END_NO_PAGE_FAULTS;
+       return 0;
+     default:
+       return einval();
+@@ -1275,6 +1322,8 @@ static i64 SysMmapImpl(struct Machine *m, i64 virt, i64 size, int prot,
    }
    if (!IsValidAddrSize(virt, size))
      return einval();
@@ -2694,7 +2797,7 @@ index 77bb45d..46e5fb9 100644
    if ((flags & MAP_GROWSDOWN_LINUX) &&
        (!(flags & MAP_ANONYMOUS_LINUX) ||
         (flags & MAP_TYPE_LINUX) != MAP_PRIVATE_LINUX)) {
-@@ -1640,6 +1677,9 @@ static int SysSocket(struct Machine *m, i32 family, i32 type, i32 protocol) {
+@@ -1640,6 +1689,9 @@ static int SysSocket(struct Machine *m, i32 family, i32 type, i32 protocol) {
    int lim, flags, fildes;
    flags = type & (SOCK_NONBLOCK_LINUX | SOCK_CLOEXEC_LINUX);
    type &= ~(SOCK_NONBLOCK_LINUX | SOCK_CLOEXEC_LINUX);
@@ -2704,7 +2807,7 @@ index 77bb45d..46e5fb9 100644
    if ((type = XlatSocketType(type)) == -1)
      return -1;
    if ((family = XlatSocketFamily(family)) == -1)
-@@ -1807,6 +1847,8 @@ static int SysSocketName(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+@@ -1807,6 +1859,8 @@ static int SysSocketName(struct Machine *m, i32 fildes, i64 sockaddr_addr,
  }
  
  static int SysGetsockname(struct Machine *m, int fd, i64 aa, i64 asa) {
@@ -2713,7 +2816,7 @@ index 77bb45d..46e5fb9 100644
    return SysSocketName(m, fd, aa, asa, VfsGetsockname);
  }
  
-@@ -1901,6 +1943,10 @@ static int SysAccept4(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+@@ -1901,6 +1955,10 @@ static int SysAccept4(struct Machine *m, i32 fildes, i64 sockaddr_addr,
        VfsClose(newfd);
        newfd = emfile();
      } else {
@@ -2724,7 +2827,7 @@ index 77bb45d..46e5fb9 100644
        FixupSock(newfd, flags);
        LOCK(&m->system->fds.lock);
        if (!(fd = GetFd(&m->system->fds, fildes)) ||
-@@ -2115,6 +2161,8 @@ static i64 SysSendto(struct Machine *m,  //
+@@ -2115,6 +2173,8 @@ static i64 SysSendto(struct Machine *m,  //
    struct msghdr msg;
    int len, hostflags;
    struct sockaddr_storage ss;
@@ -2733,7 +2836,7 @@ index 77bb45d..46e5fb9 100644
    LOCK(&m->system->fds.lock);
    if ((fd = GetFd(&m->system->fds, fildes))) {
      socktype = fd->socktype;
-@@ -2304,7 +2352,10 @@ static i64 SysRecvmsg(struct Machine *m, i32 fildes, i64 msgaddr, i32 flags) {
+@@ -2304,7 +2364,10 @@ static i64 SysRecvmsg(struct Machine *m, i32 fildes, i64 msgaddr, i32 flags) {
          return -1;
        }
  #endif
@@ -2745,7 +2848,7 @@ index 77bb45d..46e5fb9 100644
          StoreSockaddr(m, Read64(gm.name),
                        msgaddr + offsetof(struct msghdr_linux, namelen),
                        (struct sockaddr *)&addr, msg.msg_namelen);
-@@ -2446,6 +2497,8 @@ static int SysConnectBind(struct Machine *m, i32 fildes, i64 sockaddr_addr,
+@@ -2446,6 +2509,8 @@ static int SysConnectBind(struct Machine *m, i32 fildes, i64 sockaddr_addr,
  }
  
  static int SysBind(struct Machine *m, int fd, i64 aa, u32 as) {
@@ -2754,7 +2857,7 @@ index 77bb45d..46e5fb9 100644
    return SysConnectBind(m, fd, aa, as, VfsBind);
  }
  
-@@ -2577,6 +2630,39 @@ static int SetsockoptTimeout(struct Machine *m, i32 fildes, int sysoptname,
+@@ -2577,6 +2642,39 @@ static int SetsockoptTimeout(struct Machine *m, i32 fildes, int sysoptname,
    return rc;
  }
  
@@ -2794,7 +2897,7 @@ index 77bb45d..46e5fb9 100644
  static int SysSetsockopt(struct Machine *m, i32 fildes, i32 level, i32 optname,
                           i64 optvaladdr, u32 optvalsize) {
    void *optval;
-@@ -2601,6 +2687,19 @@ static int SysSetsockopt(struct Machine *m, i32 fildes, i32 level, i32 optname,
+@@ -2601,6 +2699,19 @@ static int SysSetsockopt(struct Machine *m, i32 fildes, i32 level, i32 optname,
    }
    if (optvalsize > 256)
      return einval();
@@ -2814,7 +2917,7 @@ index 77bb45d..46e5fb9 100644
    if (XlatSocketLevel(level, &syslevel) == -1)
      return -1;
    if ((sysoptname = XlatSocketOptname(level, optname)) == -1)
-@@ -3574,9 +3673,43 @@ static int XlatLock(int x) {
+@@ -3574,9 +3685,43 @@ static int XlatLock(int x) {
    }
  }
  
@@ -2858,7 +2961,7 @@ index 77bb45d..46e5fb9 100644
    return VfsFlock(fd, lock);
  }
  
-@@ -3661,7 +3794,20 @@ static int SysFcntlLock(struct Machine *m, int systemfd, int cmd, i64 arg) {
+@@ -3661,7 +3806,20 @@ static int SysFcntlLock(struct Machine *m, int systemfd, int cmd, i64 arg) {
    flock.l_whence = whence;
    flock.l_start = Read64(flock_linux.start);
    flock.l_len = Read64(flock_linux.len);
@@ -2879,7 +2982,7 @@ index 77bb45d..46e5fb9 100644
    if (rc != -1 && syscmd == F_GETLK) {
      if (flock.l_type == F_RDLCK) {
        Write16(flock_linux.type, F_RDLCK_LINUX);
-@@ -3858,6 +4004,8 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
+@@ -3858,6 +4016,8 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
    const char *path;
  #ifdef DISABLE_VFS
    const char *exe;
@@ -2888,7 +2991,7 @@ index 77bb45d..46e5fb9 100644
  #endif
    // This system call raises EINVAL when "bufsiz is not positive."
    // ──Quoth the Linux Programmer's Manual § readlink(2). Some libc
-@@ -3868,6 +4016,18 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
+@@ -3868,6 +4028,18 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 pathaddr,
      return -1;
  #ifdef DISABLE_VFS
    // the host either lacks /proc or will tell us the path of blink
@@ -2907,7 +3010,7 @@ index 77bb45d..46e5fb9 100644
    if (!strcmp(path, "/proc/self/exe") && (exe = m->system->elf.exe)) {
      rc = MIN(strlen(exe), (size_t)bufsiz);
      if (CopyToUserWrite(m, bufaddr, (void *)exe, rc) == -1)
-@@ -5171,6 +5331,17 @@ static int SaveFdSet(struct Machine *m, int nfds, const fd_set *fds, i64 addr) {
+@@ -5171,6 +5343,17 @@ static int SaveFdSet(struct Machine *m, int nfds, const fd_set *fds, i64 addr) {
    return CopyToUserWrite(m, addr, p, FD_SETSIZE_LINUX / 8);
  }
  
@@ -2925,7 +3028,7 @@ index 77bb45d..46e5fb9 100644
  static i32 Select(struct Machine *m,          //
                    i32 nfds,                   //
                    i64 readfds_addr,           //
-@@ -5184,6 +5355,9 @@ static i32 Select(struct Machine *m,          //
+@@ -5184,6 +5367,9 @@ static i32 Select(struct Machine *m,          //
    fd_set readfds, writefds, exceptfds, readyreadfds, readywritefds,
        readyexceptfds;
    struct pollfd hfds[1];
@@ -2935,7 +3038,7 @@ index 77bb45d..46e5fb9 100644
    struct timespec now, wait, remain, deadline = {0};
    struct Fd *fd;
    int (*poll_impl)(struct pollfd *, nfds_t, int);
-@@ -5230,6 +5404,7 @@ static i32 Select(struct Machine *m,          //
+@@ -5230,6 +5416,7 @@ static i32 Select(struct Machine *m,          //
        break;
      }
      rc = 0;
@@ -2943,7 +3046,7 @@ index 77bb45d..46e5fb9 100644
      for (fildes = 0; fildes < nfds; ++fildes) {
        if (!FD_ISSET(fildes, &readfds) && !FD_ISSET(fildes, &writefds) &&
            !FD_ISSET(fildes, &exceptfds)) {
-@@ -5253,16 +5428,22 @@ static i32 Select(struct Machine *m,          //
+@@ -5253,16 +5440,22 @@ static i32 Select(struct Machine *m,          //
          hfds[0].events = ((FD_ISSET(fildes, &readfds) ? POLLIN : 0) |
                            (FD_ISSET(fildes, &writefds) ? POLLOUT : 0) |
                            (FD_ISSET(fildes, &exceptfds) ? POLLPRI : 0));
@@ -2968,7 +3071,7 @@ index 77bb45d..46e5fb9 100644
                ++rc;
                FD_SET(fildes, &readywritefds);
                FD_CLR(fildes, &writefds);
-@@ -5298,7 +5479,13 @@ static i32 Select(struct Machine *m,          //
+@@ -5298,7 +5491,13 @@ static i32 Select(struct Machine *m,          //
      } else {
        wait = FromMilliseconds(kPollingMs);
      }
@@ -2983,7 +3086,7 @@ index 77bb45d..46e5fb9 100644
    }
    if (sigmaskp_guest) {
      m->sigmask = oldmask_guest;
-@@ -5427,13 +5614,17 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+@@ -5427,13 +5626,17 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
    u64 gfdssize;
    struct Fd *fd;
    int fildes, rc, ev;
@@ -3002,7 +3105,7 @@ index 77bb45d..46e5fb9 100644
        rc = 0;
        CopyFromUserRead(m, gfds, fdsaddr, gfdssize);
        for (;;) {
-@@ -5444,6 +5635,12 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+@@ -5444,6 +5647,12 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
              break;
            }
            fildes = Read32(gfds[i].fd);
@@ -3015,7 +3118,7 @@ index 77bb45d..46e5fb9 100644
            if (fildes < 0) {
              // linux ignores negative fds, which lets callers disable
              // entries in their array without having to remove them
-@@ -5460,15 +5657,14 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+@@ -5460,15 +5669,14 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
            UNLOCK(&m->system->fds.lock);
            if (fd) {
              hfds[0].fd = fildes;
@@ -3034,7 +3137,7 @@ index 77bb45d..46e5fb9 100644
                  ++rc;
                  ev = 0;
                  if (hfds[0].revents & POLLIN)
-@@ -5522,7 +5718,13 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
+@@ -5522,7 +5730,13 @@ static int Poll(struct Machine *m, i64 fdsaddr, u64 nfds,
          if (CompareTime(remain, wait) < 0) {
            wait = remain;
          }
@@ -3049,7 +3152,7 @@ index 77bb45d..46e5fb9 100644
        }
        if (rc != -1) {
          CopyToUserWrite(m, fdsaddr, gfds, nfds * sizeof(*gfds));
-@@ -6277,7 +6479,7 @@ static int SysEpollWait(struct Machine *m, i32 epfd, i64 eventsaddr,
+@@ -6277,7 +6491,7 @@ static int SysEpollWait(struct Machine *m, i32 epfd, i64 eventsaddr,
  
  void OpSyscall(P) {
    size_t mark;
@@ -3058,7 +3161,7 @@ index 77bb45d..46e5fb9 100644
    unassert(!m->nofault);
    if (Get64(m->ax) == 0xE4) {
      // clock_gettime() is
-@@ -6285,6 +6487,7 @@ void OpSyscall(P) {
+@@ -6285,6 +6499,7 @@ void OpSyscall(P) {
      //   2) latency sensitive, and
      //   3) usually implemented as a VDSO.
      // Therefore we exempt it from system call tracing.
@@ -3066,7 +3169,7 @@ index 77bb45d..46e5fb9 100644
      ax = SysClockGettime(m, Get64(m->di), Get64(m->si));
      Put64(m->ax, ax != -1 ? ax : -(XlatErrno(errno) & 0xfff));
      return;
-@@ -6304,6 +6507,10 @@ void OpSyscall(P) {
+@@ -6304,6 +6519,10 @@ void OpSyscall(P) {
    // adding locking logic to the tranlation lookaside buffer, we need to
    // ensure any memory references the system call performs will tlb miss
    m->insyscall = true;
@@ -3077,7 +3180,7 @@ index 77bb45d..46e5fb9 100644
    if (!m->sysdepth++) {
      atomic_store_explicit(&m->invalidated, true, memory_order_relaxed);
    }
-@@ -6314,6 +6521,8 @@ void OpSyscall(P) {
+@@ -6314,6 +6533,8 @@ void OpSyscall(P) {
    mark = m->freelist.n;
    m->interrupted = false;
    ax = Get64(m->ax);
@@ -3086,7 +3189,7 @@ index 77bb45d..46e5fb9 100644
    di = Get64(m->di);
    si = Get64(m->si);
    dx = Get64(m->dx);
-@@ -6412,7 +6621,7 @@ void OpSyscall(P) {
+@@ -6412,7 +6633,7 @@ void OpSyscall(P) {
      SYSCALL(2, 0x09E, "arch_prctl", SysArchPrctl, STRACE_2);
      SYSCALL(2, 0x0A0, "setrlimit", SysSetrlimit, STRACE_SETRLIMIT);
      SYSCALL(0, 0x0A2, "sync", SysSync, STRACE_SYNC);
@@ -3095,7 +3198,7 @@ index 77bb45d..46e5fb9 100644
      SYSCALL(3, 0x0D9, "getdents", SysGetdents, STRACE_3);
      SYSCALL(1, 0x0DA, "set_tid_address", SysSetTidAddress, STRACE_1);
      SYSCALL(4, 0x0DD, "fadvise", SysFadvise, STRACE_4);
-@@ -6520,6 +6729,17 @@ void OpSyscall(P) {
+@@ -6520,6 +6741,17 @@ void OpSyscall(P) {
      SYSCALL(5, 0x147, "preadv2", SysPreadv2, STRACE_PREADV2);
      SYSCALL(5, 0x148, "pwritev2", SysPwritev2, STRACE_PWRITEV2);
      SYSCALL(3, 0x1B4, "close_range", SysCloseRange, STRACE_3);
@@ -3113,7 +3216,7 @@ index 77bb45d..46e5fb9 100644
  #ifdef HAVE_EPOLL_PWAIT1
      SYSCALL(1, 0x0D5, "epoll_create", SysEpollCreate, STRACE_1);
      SYSCALL(1, 0x123, "epoll_create1", SysEpollCreate1, STRACE_1);
-@@ -6564,9 +6784,32 @@ void OpSyscall(P) {
+@@ -6564,9 +6796,32 @@ void OpSyscall(P) {
        ax = enosys();
        break;
    }

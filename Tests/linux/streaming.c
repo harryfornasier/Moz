@@ -493,10 +493,38 @@ static void code(void) {
     printf("code: %d rounds of %d functions, %ld results in %.1f s\n", rounds, COUNT, total, now() - start);
 }
 
+static int is_clear(const uint8_t *bytes, long size) {
+    for (long i = 0; i < size; i++) if (bytes[i]) return 0;
+    return 1;
+}
+
+/// Memory that was given back is empty when it is used again.
+static void memory(void) {
+    enum { PAGE = 4096 };
+    uint8_t *some = mmap(0, 64 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(some != MAP_FAILED);
+    memset(some, 5, 64 * PAGE);
+    CHECK(!mprotect(some + 5 * PAGE, PAGE, PROT_READ));
+    CHECK(!mprotect(some + 7 * PAGE, PAGE, PROT_NONE));
+    CHECK(!madvise(some + 2 * PAGE, 40 * PAGE, MADV_DONTNEED));
+    CHECK(!mprotect(some + 7 * PAGE, PAGE, PROT_READ | PROT_WRITE));
+    CHECK(is_clear(some + 2 * PAGE, 40 * PAGE));
+    CHECK(some[2 * PAGE - 1] == 5 && some[42 * PAGE] == 5);
+    some[3 * PAGE] = 1;
+    CHECK(some[3 * PAGE] == 1);
+    // Others may still see this one.
+    uint8_t *shared = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CHECK(shared != MAP_FAILED);
+    shared[9] = 6;
+    CHECK(!madvise(shared, PAGE, MADV_DONTNEED) && shared[9] == 6);
+    puts("memory: OK");
+}
+
 int main(int count, char **arguments) {
     setvbuf(stdout, 0, _IOLBF, 0);
     for (int i = 1; i < count; i++) {
         if (!strcmp(arguments[i], "files")) files();
+        if (!strcmp(arguments[i], "memory")) memory();
         if (!strcmp(arguments[i], "network")) network();
         if (!strcmp(arguments[i], "code")) code();
     }

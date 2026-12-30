@@ -192,9 +192,7 @@ class Soloist:
         if uri is not None and (uri not in ALL_ITEMS or uri == ALL[5]):
             self.send({"type": "error", "message": "not available"})
             return
-        # This one only shows in the position.
-        if command != "seek":
-            self.send({"type": "command_result", "command": command})
+        self.send({"type": "command_result", "command": command})
         if command == "play" and uri:
             # Loading takes a moment.
             threading.Timer(0.3, self.late, [uri]).start()

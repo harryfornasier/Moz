@@ -61,7 +61,7 @@ for part in "$@"; do
             -certificatePath "$BUILD/libraries/cacert.pem" -supportDirectory "$WORK/support" || FAILED=1 ;;
         streaming)
             python3 -c 'import time; t = time.time(); [time.sleep(.02) for i in range(30)]; print("late: %.1f ms without the translator" % ((time.time() - t) / 30 * 1000 - 20))'
-            for kind in files network code; do
+            for kind in files memory network code; do
                 translated "$kind" "$BUILD/tests/linux/streaming" "$kind" || { FAILED=1; tail -n 40 "$WORK/$kind.log"; }
             done
             download || { FAILED=1; tail -n 40 "$WORK/curl.log"; } ;;

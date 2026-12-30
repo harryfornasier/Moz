@@ -29,6 +29,8 @@ Moz opens its preferences the first time.
 
 Music plays through [Spotify Soloist](https://developer.spotify.com/documentation/soloist), a player made by Spotify. Moz runs its Linux version, as there is none for old Macs.
 
+**Known problem:** songs can stop after about seven seconds, and seeking then does not work. The start of a song is not encrypted. The rest is downloaded, but Soloist does not get usable sound from it while it runs translated. The cause is not known yet.
+
 1. Click "Get API Key" in the Playback preferences, and create a key on that page. It is not the Client ID. Do not share it with anybody.
 2. Paste it, and click "Install or Update Soloist". Moz downloads it from Spotify.
 3. Open Spotify on your phone in the same network, and choose "Moz" as the device to play on. This connects Soloist to your account, and is only needed once. If OS X asks whether "blink" may accept incoming connections, allow it.

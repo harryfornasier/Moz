@@ -483,6 +483,11 @@ typedef struct {
             [self fail:[NSString stringWithFormat:@"Spotify did not start playing \u201c%@\u201d in time.", _current.track.name]];
         } else if (now - _current.lastCheck > MZCheckInterval) {
             _current.lastCheck = now;
+            // Soloist can load the track and leave it paused, e.g. if it was paused when it ended.
+            if (_current.isAccepted && _status == MZStatusPaused && [self isReported:_reportedURI as:_current.track.uri]) {
+                NSLog(@"the track was left paused");
+                [self send:@"play"];
+            }
             [self askForState];
         }
         return;
@@ -660,8 +665,7 @@ typedef struct {
         _externalPosition.timestamp = [self serverTime:now];
         _externalPosition.received = now;
     }
-    // Soloist answers this with the new position, so it never becomes confirmed.
-    [self.delegate controller:self sendMessage:@{@"type": @"command", @"command": @"seek", @"position_ms": @((long long)milliseconds)}];
+    [self send:@"seek" key:@"position_ms" value:@((long long)milliseconds)];
     [self changed];
 }
 

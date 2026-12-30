@@ -325,6 +325,7 @@ static void testSeeks(void) {
     EQUAL([it.messages lastObject][@"position_ms"], @30000);
     EQUAL([it sent], @[@"seek"]);
     CHECK(fabs([it.controller positionAt:[it now]] - 30) < 0.01);
+    [it accept:@"seek"];
     [it receive:@{@"type": @"position_sync", @"position": [it positionAt:30]}];
     [it waitUntil:8];
     CHECK(fabs([it.controller positionAt:[it now]] - 33) < 0.01);
@@ -333,10 +334,28 @@ static void testSeeks(void) {
     [it receive:@{@"type": @"position_sync", @"position": [it positionAt:40]}];
     [it waitUntil:9];
     CHECK(fabs([it.controller positionAt:[it now]] - 41) < 0.01);
-    // Soloist does not confirm seeking, so this is about playing.
+    // Seeking was done, so this is about playing.
     [it.controller next:[it now]];
     [it receive:@{@"type": @"error", @"message": @"not available"}];
     EQUAL(@([it.failures count]), @1);
+}
+
+/// Soloist can load a track without playing it.
+static void testPlaysATrackThatWasLeftPaused(void) {
+    MZFixture *it = [MZFixture ready];
+    [it load:@[@1, @2]];
+    [it accept:@"set_volume"];
+    [it accept:@"play"];
+    [it receive:@{@"type": @"playback_state", @"status": @"paused", @"position": [it positionAt:0], @"is_active": @YES, @"item": @{@"uri": MZURI(1)}}];
+    [it sent];
+    CHECK(it.state == MZPlaybackLoading);
+    [it waitUntil:it.seconds + 2.5];
+    CHECK([[it sent] containsObject:@"play"]);
+    [it starts:1];
+    CHECK(it.state == MZPlaybackPlaying);
+    [it sent];
+    [it waitUntil:it.seconds + 5];
+    CHECK(![[it sent] containsObject:@"play"]);
 }
 
 static void testKnowsTheLengthItself(void) {
@@ -746,7 +765,7 @@ int main(void) {
         [[NSFileManager defaultManager] removeItemAtPath:MZSupportDirectory() error:NULL];
         void (*tests[])(void) = {
             testUtilities, testExceptions, testLinks, testModels, testQueue, testShuffle,
-            testPlaysATrack, testPlainOptions, testContinuesWithoutAGap, testIgnoresJumpsOfTheClock, testSeeks,
+            testPlaysATrack, testPlainOptions, testContinuesWithoutAGap, testIgnoresJumpsOfTheClock, testSeeks, testPlaysATrackThatWasLeftPaused,
             testKnowsTheLengthItself, testStartsTheNextTrackIfSoloistDoesNot, testStopsAfterTheLastTrack,
             testLoopsATrack, testRestartsTheSameTrack, testAcceptsAnotherVersionOfATrack, testSkipsToTheQueuedTrack,
             testSkipsQueuedTracksThatAreNotWantedAnymore, testFollowsPausingAndResuming, testForgetsAWishThatDoesNotComeTrue,
