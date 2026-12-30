@@ -26,6 +26,10 @@ export DYLD_FALLBACK_LIBRARY_PATH=$HERE/wine/lib:/usr/lib
 
 echo "Preparing Wine, this can take a minute..."
 "$WINE" wineboot -i > wine.log 2>&1
+# Soloist has no windows, and sound needs a driver for them all the same.
+"$WINE" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d null /f >> wine.log 2>&1
+"$HERE/wine/bin/wineserver" -k
+"$HERE/wine/bin/wineserver" -w
 "$WINE" soloist.exe --version 2>> wine.log || { tail -n 20 wine.log; fail "Wine could not run Soloist."; }
 if [ ! -f key-is-set ]; then
     echo

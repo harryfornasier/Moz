@@ -8,6 +8,9 @@ curl -fsSLO https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64
 export WINEPREFIX=$WORK/windows WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe=d"
 export DYLD_FALLBACK_LIBRARY_PATH=$WINE/lib:/usr/lib WINEDEBUG=${WINEDEBUG:-err+all,fixme-all}
 time "$WINE/bin/wine" wineboot -i 2>&1 | tail -n 30
+"$WINE/bin/wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d null /f
+"$WINE/bin/wineserver" -k
+"$WINE/bin/wineserver" -w
 "$WINE/bin/wine" soloist.exe --version
 mkdir data cache
 "$WINE/bin/wine" soloist.exe -n Test --ws 127.0.0.1:19990 -k none --data-dir data --cache-dir cache -v > log.txt 2>&1 &
