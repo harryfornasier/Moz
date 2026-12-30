@@ -2590,7 +2590,7 @@ index f6c060e..da03558 100644
  }
  
 diff --git a/blink/syscall.c b/blink/syscall.c
-index 77bb45d..c138ce9 100644
+index 77bb45d..46e5fb9 100644
 --- a/blink/syscall.c
 +++ b/blink/syscall.c
 @@ -98,6 +98,13 @@
@@ -2814,26 +2814,8 @@ index 77bb45d..c138ce9 100644
    if (XlatSocketLevel(level, &syslevel) == -1)
      return -1;
    if ((sysoptname = XlatSocketOptname(level, optname)) == -1)
-@@ -3577,6 +3676,17 @@ static int XlatLock(int x) {
- static int SysFlock(struct Machine *m, i32 fd, i32 lock) {
-   if ((lock = XlatLock(lock)) == -1)
-     return -1;
-+#ifdef __APPLE__
-+  int rc = flock(fd, lock | LOCK_NB);
-+  if (rc != -1 || errno != EWOULDBLOCK)
-+    return rc;
-+  if (GetLockOwner(fd) == kLockOwn)
-+    return 0;
-+  if (lock & LOCK_NB) {
-+    errno = EWOULDBLOCK;
-+    return -1;
-+  }
-+#endif
-   return VfsFlock(fd, lock);
- }
- 
-@@ -3628,6 +3738,29 @@ static int SysFchmodat2(struct Machine *m, i32 dirfd, i64 pathaddr, u32 mode,
-   return VfsChmod(GetDirFildes(dirfd), path, mode, 0);
+@@ -3574,9 +3673,43 @@ static int XlatLock(int x) {
+   }
  }
  
 +#ifdef __APPLE__
@@ -2859,9 +2841,23 @@ index 77bb45d..c138ce9 100644
 +}
 +#endif
 +
- static int SysFcntlLock(struct Machine *m, int systemfd, int cmd, i64 arg) {
-   int rc;
-   int whence;
+ static int SysFlock(struct Machine *m, i32 fd, i32 lock) {
+   if ((lock = XlatLock(lock)) == -1)
+     return -1;
++#ifdef __APPLE__
++  int rc = flock(fd, lock | LOCK_NB);
++  if (rc != -1 || errno != EWOULDBLOCK)
++    return rc;
++  if (GetLockOwner(fd) == kLockOwn)
++    return 0;
++  if (lock & LOCK_NB) {
++    errno = EWOULDBLOCK;
++    return -1;
++  }
++#endif
+   return VfsFlock(fd, lock);
+ }
+ 
 @@ -3661,7 +3794,20 @@ static int SysFcntlLock(struct Machine *m, int systemfd, int cmd, i64 arg) {
    flock.l_whence = whence;
    flock.l_start = Read64(flock_linux.start);
