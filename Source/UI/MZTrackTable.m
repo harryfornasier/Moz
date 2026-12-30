@@ -140,6 +140,8 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
         _table.autosaveTableColumns = YES;
         [_table setDraggingSourceOperationMask:NSDragOperationCopy forLocal:YES];
         [_table setDraggingSourceOperationMask:NSDragOperationCopy forLocal:NO];
+        // The columns shrink and grow by as much as this does, so start with one that fits.
+        [_scroll setFrameSize:NSMakeSize(NSWidth(_table.frame) + 16, 400)];
         _scroll.documentView = _table;
 
         [[_scroll contentView] setPostsBoundsChangedNotifications:YES];

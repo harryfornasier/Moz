@@ -130,7 +130,7 @@ static NSString *MZKey(unichar key) { return [NSString stringWithCharacters:&key
         [menu addItem:[NSMenuItem separatorItem]];
         NSMenu *controls = [NSMenu new];
         [self addControls:controls withKeys:NO];
-        for (NSMenuItem *item in [controls itemArray]) {
+        for (NSMenuItem *item in [[controls itemArray] copy]) {
             [controls removeItem:item];
             [menu addItem:item];
         }
