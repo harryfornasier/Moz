@@ -13,8 +13,8 @@ mkdir -p files/data files/cache || fail "could not write in this folder."
 cd files || exit 1
 if [ ! -f soloist.exe ]; then
     [ -f "$HOME/Downloads/$ZIP" ] && cp "$HOME/Downloads/$ZIP" .
-    # Moz.app brings newer certificates than those of 10.9.
-    [ -f "$ZIP" ] || curl -f --cacert "$HERE/cacert.pem" -O "$URL" || {
+    # These certificates are newer than those of 10.9.
+    [ -f "$ZIP" ] || curl -f --cacert "$HERE/cacert.pem" -O "$URL" || curl -f -O "$URL" || {
         rm -f "$ZIP"
         fail "could not download Soloist. Open this in your browser, leave the file in Downloads, and run this again: $URL"
     }
@@ -24,7 +24,7 @@ export WINEPREFIX=$HERE/files/windows WINEDEBUG=err+all,fixme-all
 export WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe=d"
 export DYLD_FALLBACK_LIBRARY_PATH=$HERE/wine/lib:/usr/lib
 
-echo "Preparing Wine, this can take a minute..."
+echo "Preparing Wine, this can take a few minutes the first time..."
 "$WINE" wineboot -i > wine.log 2>&1
 # Soloist has no windows, and sound needs a driver for them all the same.
 "$WINE" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d null /f >> wine.log 2>&1
