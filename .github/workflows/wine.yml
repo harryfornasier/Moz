@@ -1,0 +1,52 @@
+name: Wine
+
+on:
+  push:
+    paths:
+      - Scripts/build-wine.sh
+      - Tests/wine.sh
+      - .github/workflows/wine.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  wine:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: harryfornasier/WFH-Wineskin-personal
+          ref: fd46d78884471c8390b1406fba7467e0bfc200e3
+          path: wineskin
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            wineskin/build/ccache
+            build/downloads
+            build/wine-libraries
+          key: wine-${{ github.run_id }}
+          restore-keys: wine-
+      - run: brew install bison ccache make pkgconf
+      - run: Scripts/build-wine.sh wineskin
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            wineskin/build/ccache
+            build/downloads
+            build/wine-libraries
+          key: wine-${{ github.run_id }}
+      - run: tar -cJf wine.tar.xz -C build wine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wine
+          path: wine.tar.xz
+      - run: Tests/wine.sh build/wine
+        timeout-minutes: 5
