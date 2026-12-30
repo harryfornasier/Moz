@@ -1,0 +1,4 @@
+/build/
+.DS_Store
+# Spotify does not allow distributing these
+soloist_release_*
