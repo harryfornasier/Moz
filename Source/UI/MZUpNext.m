@@ -80,6 +80,7 @@ static const CGFloat MZRowHeight = 40;
         scroll.borderType = NSNoBorder;
         scroll.drawsBackground = NO;
         _table = [[MZUpNextTable alloc] initWithFrame:scroll.bounds];
+        _table.focusRingType = NSFocusRingTypeNone;
         NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"track"];
         column.width = 317;
         column.editable = NO;

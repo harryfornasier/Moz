@@ -88,6 +88,7 @@ static MZSidebarEntry *MZGroup(NSString *title, NSArray *children) {
         _scroll.autohidesScrollers = YES;
         _scroll.borderType = NSNoBorder;
         _outline = [[MZSidebarOutline alloc] initWithFrame:_scroll.bounds];
+        _outline.focusRingType = NSFocusRingTypeNone;
         NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"title"];
         column.width = 190;
         [_outline addTableColumn:column];

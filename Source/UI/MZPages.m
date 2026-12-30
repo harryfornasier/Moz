@@ -1,5 +1,6 @@
 #import "MZPages.h"
 #import "MZActions.h"
+#import "MZAuth.h"
 #import "MZControls.h"
 #import "MZGrid.h"
 #import "MZImages.h"
@@ -127,15 +128,24 @@ static const CGFloat MZHeaderHeight = 144;
 
 - (void)setHeader:(NSView *)header { _header = [self replace:_header with:header]; }
 - (void)setContent:(NSView *)content { _content = [self replace:_content with:content]; }
-- (void)setMessage:(NSView *)message { _message = [self replace:_message with:message]; }
+- (void)setMessage:(NSView *)message {
+    [_message removeFromSuperview];
+    _message = message;
+    if (message) [self addSubview:message positioned:NSWindowAbove relativeTo:nil];
+    [self arrangeSoon];
+}
 
+/// Returns `new`, which goes behind the message.
 - (NSView *)replace:(NSView *)old with:(NSView *)new {
     if (old == new) return new;
     [old removeFromSuperview];
-    if (new) [self addSubview:new positioned:new == _message ? NSWindowAbove : NSWindowBelow relativeTo:nil];
-    if (_message) [self addSubview:_message positioned:NSWindowAbove relativeTo:nil];
-    dispatch_async(dispatch_get_main_queue(), ^{ [self resizeSubviewsWithOldSize:self.bounds.size]; });
+    if (new) [self addSubview:new positioned:NSWindowBelow relativeTo:nil];
+    [self arrangeSoon];
     return new;
+}
+
+- (void)arrangeSoon {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self resizeSubviewsWithOldSize:self.bounds.size]; });
 }
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
@@ -443,6 +453,9 @@ static const CGFloat MZHeaderHeight = 144;
         [self showError:error];
     } else if ([library isLoading:_list]) {
         [self showSpinner];
+    } else if (![MZAuth shared].isSignedIn) {
+        [self showTracks:@[]];
+        [self showError:MZMakeError(MZErrorNotSignedIn, @"Sign in to Spotify to see your music here.")];
     } else {
         NSString *hint = @[
             @"Songs that you save on Spotify appear here.", @"Albums that you save on Spotify appear here.",

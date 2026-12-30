@@ -285,6 +285,7 @@ static const CGFloat MZPlaySize = 40;
         _scroll.drawsBackground = YES;
         _scroll.backgroundColor = [NSColor colorWithCalibratedWhite:0.985 alpha:1];
         _content = [[MZGridContent alloc] initWithFrame:_scroll.bounds];
+        _content.focusRingType = NSFocusRingTypeNone;
         _content.autoresizingMask = NSViewWidthSizable;
         _content.owner = self;
         _scroll.documentView = _content;

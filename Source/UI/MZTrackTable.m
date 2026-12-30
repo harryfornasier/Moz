@@ -109,6 +109,7 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
         _scroll.autohidesScrollers = YES;
         _scroll.borderType = NSNoBorder;
         _table = [[MZTableView alloc] initWithFrame:_scroll.bounds];
+        _table.focusRingType = NSFocusRingTypeNone;
         _table.owner = self;
         _table.usesAlternatingRowBackgroundColors = YES;
         _table.allowsMultipleSelection = YES;
