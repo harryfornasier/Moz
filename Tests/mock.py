@@ -402,5 +402,13 @@ class Handler(BaseHTTPRequestHandler):
         soloist.is_open = False
 
 
-ThreadingHTTPServer.daemon_threads = True
-ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, address):
+        # Cancelled requests break off, which is fine.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, address)
+
+
+Server(("127.0.0.1", PORT), Handler).serve_forever()

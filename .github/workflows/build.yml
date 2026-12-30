@@ -58,7 +58,5 @@ jobs:
         if: matrix.part == 'tour' && !cancelled()
         with:
           name: pictures
-          path: |
-            build/pictures
-            ~/Library/Logs/DiagnosticReports
+          path: build/pictures
           retention-days: 7

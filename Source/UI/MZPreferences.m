@@ -248,6 +248,7 @@ static const CGFloat MZLeft = 150;
 - (void)update {
     MZAuth *auth = [MZAuth shared];
     NSString *name = [MZLibrary shared].userName;
+    if (![_clientID currentEditor]) _clientID.stringValue = auth.clientID ?: @"";
     if (auth.isSigningIn) {
         _accountStatus.stringValue = @"Waiting for you to sign in with the browser\u2026";
     } else if (auth.isSignedIn) {
@@ -302,7 +303,9 @@ static void MZCopy(NSString *text) {
 
 - (void)controlTextDidEndEditing:(NSNotification *)notification {
     if ([notification object] == _clientID) {
-        [MZAuth shared].clientID = _clientID.stringValue;
+        // Another ID signs out, which nobody expects from an empty field.
+        if ([_clientID.stringValue length]) [MZAuth shared].clientID = _clientID.stringValue;
+        else _clientID.stringValue = [MZAuth shared].clientID ?: @"";
     } else if ([notification object] == _soloistAddress) {
         NSString *address = [MZConnection normalizeAddress:_soloistAddress.stringValue];
         _soloistAddress.stringValue = address ?: @"";
