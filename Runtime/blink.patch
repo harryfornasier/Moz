@@ -334,10 +334,21 @@ index 0000000..47d8ccc
 +
 +#endif /* BLINK_AUDIO_H_ */
 diff --git a/blink/blink.c b/blink/blink.c
-index dac31ca..4b58099 100644
+index dac31ca..9e5fc28 100644
 --- a/blink/blink.c
 +++ b/blink/blink.c
-@@ -43,6 +43,7 @@
+@@ -16,6 +16,10 @@
+ │ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR             │
+ │ PERFORMANCE OF THIS SOFTWARE.                                                │
+ ╚─────────────────────────────────────────────────────────────────────────────*/
++#ifdef __APPLE__
++#include <mach/mach.h>
++#include <mach/task_policy.h>
++#endif
+ #include <locale.h>
+ #include <signal.h>
+ #include <stdio.h>
+@@ -43,6 +47,7 @@
  #include "map.h"
  #include "overlays.h"
  #include "pml4t.h"
@@ -345,10 +356,17 @@ index dac31ca..4b58099 100644
  #include "signal.h"
  #include "sigwinch.h"
  #include "stats.h"
-@@ -436,6 +437,7 @@ int main(int argc, char *argv[]) {
+@@ -436,6 +441,14 @@ int main(int argc, char *argv[]) {
    }
  #endif
    HandleSigs();
++#ifdef __APPLE__
++  // Otherwise timers of programs without windows are up to 75 ms late, in
++  // order to save energy, which adds up when playing music.
++  struct task_qos_policy qos = {LATENCY_QOS_TIER_0, THROUGHPUT_QOS_TIER_0};
++  task_policy_set(mach_task_self(), TASK_BASE_QOS_POLICY, (task_policy_t)&qos,
++                  TASK_QOS_POLICY_COUNT);
++#endif
 +  InitRecent();
    InitBus();
    if (!Commandv(argv[optind_], g_pathbuf, sizeof(g_pathbuf))) {
@@ -421,6 +439,24 @@ index 66e7085..57de09e 100644
        return need;
      } else if (!--*look) {
        WriteCod("/\tgiving up on speculation\n");
+diff --git a/blink/getcpu.c b/blink/getcpu.c
+index fa9c424..d60140f 100644
+--- a/blink/getcpu.c
++++ b/blink/getcpu.c
+@@ -56,7 +56,11 @@ int GetCpu(int *out_cpu, int *out_node) {
+     *out_node = 0;
+   return 0;
+ #else
+-  errno = ENOSYS;
+-  return -1;
++  // nothing can rely on this, as threads can move at any time
++  if (out_cpu)
++    *out_cpu = 0;
++  if (out_node)
++    *out_node = 0;
++  return 0;
+ #endif
+ }
 diff --git a/blink/hostpoll.c b/blink/hostpoll.c
 new file mode 100644
 index 0000000..072a47e
