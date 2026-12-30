@@ -13,7 +13,7 @@ WORK=$(mktemp -d)
 FAILED=0
 python3 Tests/mock.py 9191 &
 MOCK=$!
-trap 'kill $MOCK 2>/dev/null; rm -rf "$WORK"' EXIT
+trap 'kill $MOCK 2>/dev/null; wait $MOCK 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 50); do curl -s http://127.0.0.1:9191/log > /dev/null && break; sleep 0.1; done
 [ $# -gt 0 ] || set -- tests tour soloist
 

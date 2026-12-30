@@ -67,7 +67,8 @@ static void MZTour(void) {
     MZPicture(@"03-playback", [MZPreferences shared].window);
     [[MZPreferences shared] close];
 
-    MZExpect(MZWait(10, ^{ return (BOOL)([[library itemsOf:MZLibraryTracks] count] > 50 && [[library itemsOf:MZLibraryPlaylists] count] == 4); }), @"loads the library");
+    MZExpect(MZWait(10, ^{ return (BOOL)([[library itemsOf:MZLibraryTracks] count] > 50 && [[library itemsOf:MZLibraryPlaylists] count] == 4
+            && [[library itemsOf:MZLibraryAlbums] count] && [[library itemsOf:MZLibraryArtists] count]); }), @"loads the library");
     [window makeKeyAndOrderFront:nil];
     NSTableView *table = MZFind([[window.contentView subviews][0] subviews][1], [NSTableView class]);
     MZExpect([table numberOfRows] == (NSInteger)[[library itemsOf:MZLibraryTracks] count], @"shows the songs");
@@ -80,6 +81,8 @@ static void MZTour(void) {
 
     [main showAlbums:nil];
     MZPicture(@"05-albums", window);
+    [library refresh:MZLibraryShows];
+    MZExpect(MZWait(5, ^{ return (BOOL)([[library itemsOf:MZLibraryShows] count] == 1); }), @"loads the podcasts");
     [main showArtists:nil];
     MZPicture(@"06-artists", window);
     [main openItem:[library itemsOf:MZLibraryAlbums][4] selecting:nil];
@@ -128,6 +131,16 @@ static void MZTour(void) {
     [NSApp terminate:nil];
 }
 
+@interface MZGuide : NSObject
+@end
+
+@implementation MZGuide
++ (void)begin:(NSTimer *)timer {
+    [NSApp activateIgnoringOtherApps:YES];
+    MZTour();
+}
+@end
+
 int main(void) {
     @autoreleasepool {
         MZOutput = [[NSUserDefaults standardUserDefaults] stringForKey:@"pictures"];
@@ -136,10 +149,8 @@ int main(void) {
         delegate = [MZAppDelegate new];
         [NSApp setDelegate:delegate];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        MZAfter(2, ^{
-            [NSApp activateIgnoringOtherApps:YES];
-            MZTour();
-        });
+        // Not a block on the main queue, as others would have to wait for its end.
+        [NSTimer scheduledTimerWithTimeInterval:2 target:[MZGuide class] selector:@selector(begin:) userInfo:nil repeats:NO];
         [NSApp run];
     }
     return 0;

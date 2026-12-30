@@ -39,20 +39,22 @@ jobs:
     needs: build
     runs-on: macos-15-intel
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, soloist, tour]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: tests
       - run: tar -xzf tests.tar.gz
-      - run: Tests/run.sh tests
-      - run: Tests/run.sh soloist
-        if: success() || failure()
-      - run: Tests/run.sh tour
-        if: success() || failure()
+      - run: Tests/run.sh ${{ matrix.part }}
       - uses: actions/upload-artifact@v4
-        if: success() || failure()
+        if: matrix.part == 'tour' && !cancelled()
         with:
           name: pictures
-          path: build/pictures
+          path: |
+            build/pictures
+            ~/Library/Logs/DiagnosticReports
           retention-days: 7
