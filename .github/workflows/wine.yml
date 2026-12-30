@@ -17,7 +17,7 @@ permissions:
 jobs:
   wine:
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -31,9 +31,9 @@ jobs:
             wineskin/build/ccache
             build/downloads
             build/wine-libraries
+            wineskin/WineskinSupport/toolchain/build
           key: wine-${{ github.run_id }}
           restore-keys: wine-
-      - run: brew install bison ccache make pkgconf
       - run: Scripts/build-wine.sh wineskin
       - uses: actions/cache/save@v4
         if: always()
@@ -42,6 +42,7 @@ jobs:
             wineskin/build/ccache
             build/downloads
             build/wine-libraries
+            wineskin/WineskinSupport/toolchain/build
           key: wine-${{ github.run_id }}
       - run: tar -cJf wine.tar.xz -C build wine
       - uses: actions/upload-artifact@v4

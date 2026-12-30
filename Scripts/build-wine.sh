@@ -13,18 +13,18 @@ SDK=$(mavericks_sdk)
 TOOLS=$SUPPORT/toolchain/build
 OUT=$BUILD/wine
 
-# The compiler of the repository, with the tools that this Mac has already.
-sed '/^GNU=/,$d' "$SUPPORT/toolchain/bootstrap.sh" > "$SUPPORT/toolchain/bootstrap-clang.sh"
-bash "$SUPPORT/toolchain/bootstrap-clang.sh"
-for tool in ccache pkg-config; do ln -sf "$(command -v $tool)" "$TOOLS/bin/$tool"; done
-ln -sf "$(command -v gmake)" "$TOOLS/bin/make"
-ln -sf "$(brew --prefix bison)/bin/bison" "$TOOLS/bin/bison"
+export WINESKIN_SYSROOT=$SDK
+trap 'tail -n 60 /tmp/wineskin_build.log 2> /dev/null' ERR
+
 # Apple's older linker, as the newer one can't place segments the way Wine needs for 10.9.
+mkdir -p "$TOOLS/bin"
 printf '#!/bin/sh\nexec "%s" "$@"\n' "$(xcrun -f ld-classic)" > "$TOOLS/bin/ld-classic"
 chmod +x "$TOOLS/bin/ld-classic"
-sed -i '' "s|-fuse-ld=/usr/bin/ld|-fuse-ld=$TOOLS/bin/ld-classic|" "$TOOLS/host/bin/clang"
+# The compiler and tools of the repository, without two that only other parts of it need.
+sed -e '/nasm/d' -e '/autoconf/d' -e "s|-fuse-ld=/usr/bin/ld |-fuse-ld=$TOOLS/bin/ld-classic |" \
+    "$SUPPORT/toolchain/bootstrap.sh" > "$SUPPORT/toolchain/bootstrap-moz.sh"
+bash "$SUPPORT/toolchain/bootstrap-moz.sh"
 
-export WINESKIN_SYSROOT=$SDK
 # shellcheck disable=SC1091
 . "$SUPPORT/scripts/env.sh"
 FLAGS=$(ws_host_cflags x86_64)
