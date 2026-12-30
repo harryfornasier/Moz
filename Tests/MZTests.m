@@ -50,6 +50,24 @@ static void testUtilities(void) {
     EQUAL(MZNumber(@{@"a": [NSNull null]}, @"a"), nil);
 }
 
+__attribute__((noinline)) static id MZRaise(NSArray *array) {
+    NSMutableArray *some = [array mutableCopy];
+    id object = some[[some count] + 3];
+    [some addObject:object];
+    return some;
+}
+
+/// AppKit relies on these getting through our code, which depends on the linker.
+static void testExceptions(void) {
+    __block NSString *name;
+    @try {
+        [@[@1] enumerateObjectsUsingBlock:^(id object, NSUInteger index, BOOL *stop) { MZRaise(@[object]); }];
+    } @catch (NSException *exception) {
+        name = exception.name;
+    }
+    EQUAL(name, NSRangeException);
+}
+
 static void testLinks(void) {
     NSString *kind, *uri = @"spotify:album:0123456789abcdefABCDEF";
     EQUAL(MZParseLink(uri, &kind), uri);
@@ -654,7 +672,7 @@ int main(void) {
     @autoreleasepool {
         [[NSFileManager defaultManager] removeItemAtPath:MZSupportDirectory() error:NULL];
         void (*tests[])(void) = {
-            testUtilities, testLinks, testModels, testQueue, testShuffle,
+            testUtilities, testExceptions, testLinks, testModels, testQueue, testShuffle,
             testPlaysATrack, testPlainOptions, testContinuesWithoutAGap, testStartsTheNextTrackIfSoloistDoesNot, testStopsAfterTheLastTrack,
             testLoopsATrack, testRestartsTheSameTrack, testAcceptsAnotherVersionOfATrack, testSkipsToTheQueuedTrack,
             testSkipsQueuedTracksThatAreNotWantedAnymore, testFollowsPausingAndResuming, testForgetsAWishThatDoesNotComeTrue,
