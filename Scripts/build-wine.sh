@@ -35,6 +35,10 @@ sed -i '' -e 's/for arch in i386 x86_64/for arch in x86_64/' -e 's|"$OUT/obj/i38
 "$SUPPORT/polyfill/build-polyfill.sh"
 POLYFILL="-isystem $SUPPORT/polyfill/build/include -isystem $SUPPORT/polyfill/include"
 
+# The packed SDK lacks this file, which Wine's loader needs.
+[ -f "$SDK/usr/lib/dylib1.o" ] ||
+    "$WS_CLANG" --no-default-config -target x86_64-apple-macosx10.9 -c "$ROOT/Runtime/dylib1.s" -o "$SDK/usr/lib/dylib1.o"
+
 # GnuTLS, which Wine uses for the ciphers of Windows.
 PREFIX=$BUILD/wine-libraries
 library() {  # NAME VERSION SHA256 URL [ARGUMENTS]
@@ -81,7 +85,10 @@ cd "$TREE"
     --without-pcap --without-usb --without-v4l2 --without-dbus --without-krb5 --without-netapi --without-oss \
     --without-pulse --without-alsa --without-udev --without-capi --without-inotify --without-vulkan \
     --without-sdl --without-fontconfig
-make -j"$JOBS" -O > "$BUILD/wine.log" 2>&1 || { grep -n -E 'error|Error' "$BUILD/wine.log" | head -n 40; tail -n 20 "$BUILD/wine.log"; exit 1; }
+make -j"$JOBS" -O -k > "$BUILD/wine.log" 2>&1 || {
+    grep -n -E -B 12 'error:|\*\*\*' "$BUILD/wine.log" | cut -c 1-400 | head -n 150
+    exit 1
+}
 rm -rf "$BUILD/wine-root" "$OUT"
 make install-lib DESTDIR="$BUILD/wine-root" > /dev/null
 mv "$BUILD/wine-root/wine" "$OUT"
