@@ -72,7 +72,7 @@ if [ -d "$(dirname "$0")/checks" ]; then
     echo "Checking the translator, this takes half a minute..."
     {
         echo "== Checks of the translator"
-        "$(dirname "$0")/checks/check.sh"
-    } >> "$REPORT" 2>&1
+        "$(dirname "$0")/checks/check.sh" 2>&1 | sed "s|$HOME|~|g"
+    } >> "$REPORT"
 fi
 echo "Done. The report is moz-status.txt on your Desktop."

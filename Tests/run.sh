@@ -1,12 +1,13 @@
 #!/bin/bash
 # Runs the tests on a Mac, after `Scripts/build.sh --tests`.
 #
-# usage: Tests/run.sh [tests] [tour] [soloist] [streaming]
+# usage: Tests/run.sh [tests] [tour] [soloist] [streaming] [single]
 #
 #   tests      everything but the windows, against mock.py
 #   tour       opens the app, clicks through it, and puts pictures into build/pictures
 #   soloist    downloads Soloist, and runs it with the translator
 #   streaming  runs programs that do the same as Soloist does while it plays, with the translator
+#   single     opens two copies of the app, of which one must quit
 set -uo pipefail
 cd "$(dirname "$0")/.."
 BUILD=$PWD/build
@@ -19,7 +20,7 @@ MOCK=$!
 WATCHDOG=$!
 trap 'kill $WATCHDOG $MOCK 2>/dev/null; wait $MOCK 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 50); do curl -s http://127.0.0.1:9191/log > /dev/null && break; sleep 0.1; done
-[ $# -gt 0 ] || set -- tests tour soloist streaming
+[ $# -gt 0 ] || set -- tests tour soloist streaming single
 
 # Runs a Linux program from build/tests/linux.
 translated() {
@@ -57,6 +58,18 @@ for part in "$@"; do
             mocked "$WORK/Tour.app/Contents/MacOS/Moz" -pictures "$BUILD/pictures" -ApplePersistenceIgnoreState YES 2>&1 | tee "$WORK/tour.log"
             curl -s http://127.0.0.1:9191/log | head -c 3000; echo
             grep -q '^0 failures' "$WORK/tour.log" || FAILED=1 ;;
+        single)
+            # The one that is opened last stays.
+            for copy in One Two; do
+                cp -R "$BUILD/Moz.app" "$WORK/$copy.app"
+                open -n "$WORK/$copy.app"
+                sleep 6
+            done
+            sleep 4
+            pgrep -lf "$WORK/.*Contents/MacOS/Moz"
+            pgrep -f "$WORK/Two.app/Contents/MacOS/Moz" > /dev/null || { echo "FAILED: the second is not running"; FAILED=1; }
+            ! pgrep -f "$WORK/One.app/Contents/MacOS/Moz" > /dev/null || { echo "FAILED: the first is still running"; FAILED=1; }
+            pkill -f "$WORK/Two.app/Contents/MacOS/Moz" ;;
         soloist) "$BUILD/tests/MZSoloistTest" "$BUILD/Moz.app/Contents/Resources/Soloist" "$WORK/soloist" \
             -certificatePath "$BUILD/libraries/cacert.pem" -supportDirectory "$WORK/support" || FAILED=1 ;;
         streaming)

@@ -34,4 +34,5 @@ for part in check files memory code; do
     fi
 done
 kill "$watchdog" 2>/dev/null
+wait "$watchdog" 2>/dev/null
 exit $FAILED
