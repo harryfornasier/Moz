@@ -1,0 +1,11 @@
+#!/bin/busybox sh
+# Called by udhcpc.
+case $1 in
+deconfig) ip address flush dev "$interface" ;;
+bound|renew)
+    ip address flush dev "$interface"
+    ip address add "$ip/${mask:-24}" dev "$interface"
+    for r in $router; do ip route replace default via "$r" dev "$interface"; break; done
+    for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
+    ;;
+esac

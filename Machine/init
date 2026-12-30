@@ -1,0 +1,107 @@
+#!/bin/sh
+# The only thing that this Linux does: keep Soloist running.
+# The Mac hands over a CD named MOZ_SETTINGS with the file "settings", and reads the serial port.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o size=64m tmpfs /dev/shm
+mount -t tmpfs -o mode=755,size=16m tmpfs /run
+exec > /dev/ttyS0 2>&1 < /dev/null
+say() { echo "moz: $*"; }
+turn_off() { sync; umount /data 2> /dev/null; busybox poweroff -f; }
+say "Linux $(uname -r) has started"
+
+# The button that the Mac presses to turn us off.
+printf '#!/bin/busybox sh\nkill -TERM 1\n' > /run/button
+chmod +x /run/button
+mkdir -p /etc/acpi/PWRF
+ln -sf /run/button /etc/acpi/PWRF/00000080
+trap 'say "turning off"; kill $SOLOIST 2> /dev/null; sleep 1; turn_off' TERM
+busybox acpid -d > /dev/null 2>&1 &
+
+# Everything to keep is on the disk.
+DISK=/dev/sda
+if ! blkid "$DISK" > /dev/null; then
+    say "preparing the disk"
+    mkfs.ext4 -q -m 0 -L moz $DISK
+fi
+mkdir -p /data /settings
+e2fsck -p $DISK > /dev/null
+mount -o noatime $DISK /data || say "the disk does not work"
+for device in /dev/sr*; do
+    if [ "$(blkid -s LABEL -o value "$device")" = MOZ_SETTINGS ]; then mount -o ro "$device" /settings; fi
+done
+setting() { sed -n "s/^$1=//p" /settings/settings 2> /dev/null; }
+NAME=$(setting name)
+
+ip link set lo up
+CARD=$(ls /sys/class/net | grep -v lo | head -n 1)
+ip link set "$CARD" up
+hostname moz
+busybox udhcpc -i "$CARD" -s /moz/network -x hostname:moz -b > /dev/null
+i=0
+until ip -4 -o address show dev "$CARD" | grep -q inet; do
+    i=$((i + 1))
+    [ $((i % 20)) = 0 ] && say "waiting for an address from the router"
+    sleep 0.5
+done
+say "address $(ip -4 -o address show dev "$CARD" | awk '{ sub("/.*", "", $4); print $4 }')"
+
+mkdir -p /data/soloist /data/cache /run/pulse
+chown -R moz:moz /data/soloist /data/cache
+as_moz() { setpriv --reuid=moz --regid=moz --init-groups env HOME=/data/soloist PULSE_SERVER=unix:/run/pulse/native "$@"; }
+
+# Spotify asks not to pass Soloist on, so this gets it from there, and again before it expires.
+URL=https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz
+get_soloist() {
+    say "downloading Soloist from Spotify"
+    rm -rf /data/new && mkdir /data/new &&
+        curl -fsS --retry 5 --retry-connrefused -o /data/new/soloist.tar.gz "$URL" &&
+        tar -xzf /data/new/soloist.tar.gz -C /data/new --no-same-owner &&
+        chmod 755 /data/new/soloist && /data/new/soloist --version &&
+        mv -f /data/new/soloist /data/soloist.program
+    rm -rf /data/new
+}
+[ -x /data/soloist.program ] || get_soloist || say "the download has failed"
+
+KEY=$(setting key)
+if [ -n "$KEY" ]; then
+    printf '%s\n' "$KEY" | as_moz /data/soloist.program setup-api-key --data-dir /data/soloist
+fi
+unset KEY
+
+amixer -q -c 0 set Master 100% unmute 2> /dev/null
+amixer -q -c 0 set PCM 100% unmute 2> /dev/null
+chown pulse:pulse /run/pulse
+chgrp audio /dev/snd/* && chmod 660 /dev/snd/*
+pulseaudio --system --daemonize=no --disallow-exit --disallow-module-loading --exit-idle-time=-1 -v -n -F /moz/sound.pa > /run/sound.log 2>&1 &
+i=0
+until [ -S /run/pulse/native ] || [ $i = 20 ]; do i=$((i + 1)); sleep 0.5; done
+sleep 1
+SINK=$(as_moz pactl list short sinks 2>&1 | head -n 1)
+say "sound: ${SINK:-none}"
+if [ -z "$SINK" ]; then ls -l /dev/snd; cat /proc/asound/cards; tail -n 12 /run/sound.log; fi
+if [ "$(setting tone)" = 1 ]; then
+    # Half a second of a quiet tone, that tells that the sound of this Linux can be heard.
+    awk 'BEGIN { for (i = 0; i < 11025; i++) printf "%d\n", 3000 * sin(i * 6.2832 * 440 / 22050) }' |
+        awk '{ v = $1 < 0 ? $1 + 65536 : $1; printf "\\0%03o\\0%03o", v % 256, v / 256 }' |
+        xargs -0 printf '%b' > /run/tone
+    as_moz pacat --raw --rate=22050 --channels=1 --format=s16le < /run/tone
+fi
+(sleep 60; say "memory: $(free -m | awk '/Mem/ { print $3 " MB used of " $2 }')") &
+
+while :; do
+    say "starting Soloist"
+    as_moz /data/soloist.program --device-name "${NAME:-Moz}" --integrator-name moz --ws 0.0.0.0:9090 \
+        --data-dir /data/soloist --cache-dir /data/cache --cache-size 1024 --verbose &
+    SOLOIST=$!
+    wait $SOLOIST
+    code=$?
+    say "Soloist has ended with code $code"
+    sleep 5
+    # 10 means that this version has expired.
+    [ $code = 10 ] && get_soloist
+    [ -x /data/soloist.program ] || get_soloist
+done

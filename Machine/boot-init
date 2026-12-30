@@ -1,0 +1,24 @@
+#!/bin/busybox sh
+# Runs first: finds the CD, and starts the system on it, with changes only in memory.
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev
+while read -r module; do insmod "/modules/$module" 2> /dev/null; done < /modules/order
+mkdir -p /cd /system /changes /root
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    for device in /dev/sr*; do
+        mount -t iso9660 -o ro "$device" /cd 2> /dev/null || continue
+        [ -f /cd/system.squashfs ] && break 2
+        umount /cd
+    done
+    sleep 0.5
+done
+if [ ! -f /cd/system.squashfs ]; then echo "The CD of Moz is missing."; exec sh; fi
+mount -t squashfs -o ro,loop /cd/system.squashfs /system
+mount -t tmpfs -o size=64m tmpfs /changes
+mkdir /changes/upper /changes/work
+mount -t overlay -o lowerdir=/system,upperdir=/changes/upper,workdir=/changes/work overlay /root
+mount -t devtmpfs dev /root/dev
+umount /proc /sys
+exec switch_root /root /moz/init
