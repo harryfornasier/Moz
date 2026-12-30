@@ -29,7 +29,7 @@ extern NSString *const MZPlayerDidFailNotification;
 @property (nonatomic) BOOL shuffle;
 @property (nonatomic) MZRepeat repeat;
 
-/// Plays `tracks`, starting at `index`.  Leaves out those that can not be played.
+/// Plays `tracks`, starting at `index`.  Leaves out those that cannot be played.
 - (void)play:(NSArray *)tracks at:(NSUInteger)index context:(NSString *)context;
 - (void)playShuffled:(NSArray *)tracks context:(NSString *)context;
 /// More of a list that is still loading.

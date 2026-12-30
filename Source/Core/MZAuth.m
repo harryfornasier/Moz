@@ -8,7 +8,7 @@
 
 NSString *const MZAuthDidChangeNotification = @"MZAuthDidChange";
 
-/// Has to be registered for the Client ID, so it can not be any free port.
+/// Has to be registered for the Client ID, so it cannot be any free port.
 static const uint16_t MZRedirectPort = 8888;
 static NSString *const MZScopes =
     @"user-read-private user-library-read user-library-modify playlist-read-private "

@@ -5,6 +5,6 @@
 + (instancetype)shared;
 /// `pane` is "account" or "playback".
 - (void)showPane:(NSString *)pane;
-/// Opens it if Moz can not work yet.
+/// Opens it if Moz cannot work yet.
 - (void)showIfNeeded;
 @end

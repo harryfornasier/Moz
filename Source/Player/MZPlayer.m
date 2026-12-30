@@ -153,13 +153,13 @@ NSString *const MZPlayerDidFailNotification = @"MZPlayerDidFail";
 
 #pragma mark Commands
 
-/// Tells the user what is missing, if playing can not work yet.
+/// Tells the user what is missing, if playing cannot work yet.
 - (BOOL)isReady {
     MZSoloist *soloist = [MZSoloist shared];
     if (!_isLocal || (soloist.isAvailable && soloist.isInstalled)) return YES;
     NSString *reason = soloist.isAvailable
         ? @"To play music, Moz needs Spotify Soloist. Please set it up in the preferences."
-        : @"This build of Moz can not run Spotify Soloist. Please set the address of one in the preferences.";
+        : @"This build of Moz cannot run Spotify Soloist. Please set the address of one in the preferences.";
     [self post:MZPlayerDidFailNotification info:@{@"reason": reason}];
     return NO;
 }

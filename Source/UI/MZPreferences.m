@@ -202,7 +202,7 @@ static const CGFloat MZLeft = 150;
     [form addLine];
     [form addLabel:@"Other browser:"];
     _address = [form addField:[NSTextField new] placeholder:@"http://127.0.0.1:8888/login?code=\u2026"];
-    [form addText:@"If Safari can not show the page of Spotify, click \u201cCopy Link\u201d, and open it in the browser of another computer or phone. "
+    [form addText:@"If Safari cannot show the page of Spotify, click \u201cCopy Link\u201d, and open it in the browser of another computer or phone. "
                   @"It ends at a page that does not load. Paste the address of that page here." lines:3];
     [form addButton:@"Copy Link" target:self action:@selector(copyLink:) x:MZLeft];
     _continue = [form addButton:@"Continue" target:self action:@selector(continueSignIn:) x:MZLeft + 150];

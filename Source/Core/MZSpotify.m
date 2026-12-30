@@ -292,7 +292,7 @@ static NSArray *(^MZPlain(Class class))(NSArray *) {
     Class class = [MZSpotify classForKind:kind];
     if (!class) {
         MZTask *task = [MZTask new];
-        MZOnMain(^{ if (!task.isCancelled) completion(nil, MZMakeError(MZErrorUnknown, @"Moz can not open this.")); });
+        MZOnMain(^{ if (!task.isCancelled) completion(nil, MZMakeError(MZErrorUnknown, @"Moz cannot open this.")); });
         return task;
     }
     NSString *path = [NSString stringWithFormat:@"/%@s/%@", kind, MZEncode(parts[2])];
