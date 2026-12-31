@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs in a network of its own, with the card that only the Mac reaches.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+: > /run/control
+until [ -e /run/moved ] && ip link set eth1 up 2> /dev/null; do sleep 0.1; done
+ip link set lo up
+# The addresses that VirtualBox uses for its own network.
+ip address add 10.0.2.15/24 dev eth1
+socat TCP-LISTEN:9091,fork,reuseaddr UNIX-CONNECT:/run/commands &
+exec socat TCP-LISTEN:9090,fork,reuseaddr UNIX-CONNECT:/run/player

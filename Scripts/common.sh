@@ -48,7 +48,7 @@ mavericks_sdk() {
     echo "${MAVERICKS_SDK:-$(sdk 10.9 fcf88ce8ff0dd3248b97f4eb81c7909f2cc786725de277f4d05a2b935cc49de0)}"
 }
 
-# Blink needs newer headers, and brings its own versions of what 10.9 lacks.
-runtime_sdk() {
-    echo "${RUNTIME_SDK:-$(sdk 11.3 cd4f08a75577145b8f05245a2975f7c81401d75e9535dcffbb879ee1deefcbf4)}"
+# Its headers tell which functions are newer than 10.9, see check-mavericks.py.
+newer_sdk() {
+    echo "${NEWER_SDK:-$(sdk 11.3 cd4f08a75577145b8f05245a2975f7c81401d75e9535dcffbb879ee1deefcbf4)}"
 }

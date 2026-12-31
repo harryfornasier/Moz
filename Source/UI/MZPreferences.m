@@ -94,7 +94,7 @@ static const CGFloat MZLeft = 150;
 
     NSSecureTextField *_key;
     NSTextField *_soloistStatus, *_soloistAddress;
-    NSButton *_install, *_import, *_normalize, *_notifications;
+    NSButton *_install, *_normalize, *_notifications;
     NSProgressIndicator *_progress;
     BOOL _isSettingUp;
     /// The outcome of the last set-up.
@@ -121,7 +121,8 @@ static const CGFloat MZLeft = 150;
         [self makeAccount];
         [self makePlayback];
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-        for (NSString *name in @[MZAuthDidChangeNotification, MZSoloistDidChangeNotification, MZLibraryDidChangeNotification]) {
+        for (NSString *name in @[MZAuthDidChangeNotification, MZSoloistDidChangeNotification, MZLibraryDidChangeNotification,
+                                 MZPlayerDidChangeNotification]) {
             [center addObserver:self selector:@selector(update) name:name object:nil];
         }
         [self update];
@@ -136,11 +137,19 @@ static const CGFloat MZLeft = 150;
     [self showWindow:nil];
 }
 
+/// An earlier version of Moz has everything that this one needs, so nobody has to click.
+- (void)setUpAlone {
+    if (!_isSettingUp && [MZSoloist shared].canSetUpAlone) [self install:nil];
+}
+
 - (void)showIfNeeded {
     MZSoloist *soloist = [MZSoloist shared];
     BOOL hasAddress = [[[NSUserDefaults standardUserDefaults] stringForKey:@"soloistAddress"] length] > 0;
     if (![MZAuth shared].isSignedIn) [self showPane:@"account"];
-    else if (soloist.isAvailable && !soloist.isInstalled && !hasAddress) [self showPane:@"playback"];
+    else if (soloist.isAvailable && !soloist.isInstalled && !hasAddress) {
+        [self showPane:@"playback"];
+        [self setUpAlone];
+    }
 }
 
 #pragma mark Panes
@@ -218,9 +227,8 @@ static const CGFloat MZLeft = 150;
     [form addText:@"Music plays through Spotify Soloist, a player made by Spotify. It needs a key of its own, and Spotify Premium. "
                   @"Never share this key." lines:2];
     [form addButton:@"Get API Key" target:self action:@selector(openKeys:) x:MZLeft];
-    _install = [form addButton:@"Install or Update Soloist" target:self action:@selector(install:) x:MZLeft + 120];
+    _install = [form addButton:@"Set Up Playback" target:self action:@selector(install:) x:MZLeft + 120];
     form.y += 32;
-    _import = [form addButton:@"Use the Soloist of Psst" target:self action:@selector(importFromPsst:) x:MZLeft];
     _progress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(MZLeft, form.y + 4, MZWidth - MZLeft - 24, 16)];
     _progress.style = NSProgressIndicatorBarStyle;
     [_progress setHidden:YES];
@@ -264,20 +272,27 @@ static const CGFloat MZLeft = 150;
     MZSoloist *soloist = [MZSoloist shared];
     [[_key cell] setPlaceholderString:soloist.hasAPIKey ? @"Saved" : @"Paste it here"];
     [_install setEnabled:soloist.isAvailable && !_isSettingUp];
-    [_import setHidden:_isSettingUp || !soloist.canImportFromPsst];
+    _install.title = soloist.isInstalled ? @"Update Soloist" : @"Set Up Playback";
     [_progress setHidden:!_isSettingUp];
     if (_isSettingUp) return;
     NSString *status;
+    BOOL isLinked = [MZPlayer shared].isLinked;
     if (!soloist.isAvailable) {
-        status = @"This build of Moz comes without the translator that runs Spotify Soloist, so please set an address below.";
+        status = @"This build of Moz comes without the Linux that runs Spotify Soloist, so please set an address below.";
     } else if (!soloist.isInstalled) {
-        status = @"Not installed yet. Moz downloads Spotify Soloist from Spotify, which is about 15 MB.";
+        status = soloist.hasVirtualBox
+            ? @"Not set up yet. Moz downloads Spotify Soloist from Spotify, which is about 15 MB."
+            : @"Not set up yet. Moz downloads Spotify Soloist, and VirtualBox to run it, which is about 110 MB. "
+              @"Your Mac asks for your password once to install VirtualBox.";
     } else if (soloist.problem) {
-        status = [@"Spotify Soloist does not run: " stringByAppendingString:soloist.problem];
+        status = soloist.problem;
+    } else if (isLinked) {
+        status = @"Ready to play. Moz keeps Spotify Soloist up to date by itself.";
+    } else if (!soloist.isConnected) {
+        status = @"Spotify Soloist is starting, which takes about half a minute.";
     } else {
-        status = @"Spotify Soloist is running. If you have not done so yet, open Spotify on your phone in the same network, "
-                 @"and choose \u201cMoz\u201d as the device to play on. This is only needed once. If OS X asks whether \u201cblink\u201d "
-                 @"may accept incoming connections, allow it.";
+        status = @"Almost done: open Spotify on your phone in the same network, and choose \u201cMoz\u201d as the device to play on. "
+                 @"This is only needed once.";
     }
     _soloistStatus.stringValue = _result ? [NSString stringWithFormat:@"%@ %@", _result, status] : status;
     _soloistStatus.textColor = soloist.problem ? [NSColor colorWithCalibratedRed:0.7 green:0.1 blue:0.1 alpha:1]
@@ -387,7 +402,7 @@ static void MZCopy(NSString *text) {
 
 - (void)install:(id)sender {
     NSString *key = _key.stringValue;
-    [self beginSetUp:@"Downloading Spotify Soloist\u2026"];
+    [self beginSetUp:@"Preparing\u2026"];
     [[MZSoloist shared] setUpWithKey:key progress:^(NSString *step, double fraction) {
         if (!_isSettingUp) return;
         _soloistStatus.stringValue = step;
@@ -401,16 +416,9 @@ static void MZCopy(NSString *text) {
     }];
 }
 
-- (void)importFromPsst:(id)sender {
-    [self beginSetUp:@"Copying\u2026"];
-    [[MZSoloist shared] importFromPsst:^(NSError *error) {
-        [self endSetUp:error ? nil : @"Copied the Soloist of Psst. Please quit Psst before playing, as both use the same connection." error:error];
-    }];
-}
-
 - (void)changeNormalize:(id)sender {
     [[NSUserDefaults standardUserDefaults] setBool:_normalize.state == NSOnState forKey:@"normalizeVolume"];
-    [[MZSoloist shared] restart];
+    [[MZSoloist shared] applyPreferences];
 }
 
 - (void)changeNotifications:(id)sender {

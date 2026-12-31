@@ -1,11 +1,16 @@
-#!/bin/busybox sh
+#!/bin/sh
 # Called by udhcpc.
+. /moz/common
 case $1 in
-deconfig) ip address flush dev "$interface" ;;
-bound|renew)
-    ip address flush dev "$interface"
-    ip address add "$ip/${mask:-24}" dev "$interface"
+deconfig)
+    ip address flush dev "$interface" ;;
+bound | renew)
+    if ! ip -4 -o address show dev "$interface" | grep -q " $ip/"; then
+        ip address flush dev "$interface"
+        ip address add "$ip/${mask:-24}" dev "$interface"
+        say "address $ip"
+    fi
     for r in $router; do ip route replace default via "$r" dev "$interface"; break; done
     for d in $dns; do echo "nameserver $d"; done > /etc/resolv.conf
-    ;;
+    : > /run/online ;;
 esac

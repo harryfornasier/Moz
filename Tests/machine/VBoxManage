@@ -1,0 +1,53 @@
+#!/bin/bash
+# Stands in for VirtualBox where it cannot run.  Knows what machine.sh uses, and "starts"
+# machine.py in place of the Linux, or the real one in QEMU if MOZ_QEMU has options for that.
+HERE=$(cd "$(dirname "$0")" && pwd)
+STATE=$VBOX_USER_HOME/fake
+mkdir -p "$STATE"
+echo "$*" >> "$STATE/calls"
+ID=00000000-aaaa-bbbb-cccc-000000000000
+is_running() { [ -f "$STATE/pid" ] && kill -0 "$(cat "$STATE/pid")" 2> /dev/null; }
+case $1 in
+--version) echo 5.1.38r122592 ;;
+showvminfo) [ -f "$STATE/registered" ] || exit 1; echo "UUID=\"$ID\"" ;;
+createvm) touch "$STATE/registered" ;;
+unregistervm) rm -f "$STATE/registered" ;;
+createmedium) if [ -n "$MOZ_QEMU" ]; then qemu-img create -q -f vdi "$4" "$6M"; else touch "$4"; fi ;;
+list) printf 'Name:            lo0: Loopback\nName:            en0: Ethernet\nName:            en1: Wi-Fi\n' ;;
+storageattach) case ${12:-} in *.iso | *.vdi) echo "${12}" > "$STATE/medium$6" ;; esac ;;
+modifyvm)
+    for rule in "$@"; do
+        case $rule in
+        player,tcp,127.0.0.1,*) echo "$rule" | cut -d , -f 4 > "$STATE/player" ;;
+        commands,tcp,127.0.0.1,*) echo "$rule" | cut -d , -f 4 > "$STATE/commands" ;;
+        esac
+    done ;;
+startvm)
+    if is_running; then echo "VBoxManage: error: The machine 'Moz' is already locked by a session" >&2; exit 1; fi
+    if [ -n "$MOZ_QEMU" ]; then
+        # The first card is in the "home" network, and the second one only for us.
+        # shellcheck disable=SC2086
+        setsid qemu-system-x86_64 -name "VBoxHeadless --startvm $ID" -M pc -m 256 $MOZ_QEMU -display none \
+            -serial "file:$VBOX_USER_HOME/../linux.log" -monitor "unix:$STATE/monitor,server,nowait" -boot d \
+            -drive "file=$(cat "$STATE/medium0"),format=vdi,if=ide,index=0" \
+            -drive "file=$(cat "$STATE/medium1"),if=ide,index=2,media=cdrom,readonly=on" \
+            -netdev user,id=home -device e1000,netdev=home \
+            -netdev "user,id=moz,hostfwd=tcp:127.0.0.1:$(cat "$STATE/player")-:9090,hostfwd=tcp:127.0.0.1:$(cat "$STATE/commands")-:9091" \
+            -device e1000,netdev=moz -audiodev none,id=a -device AC97,audiodev=a > "$STATE/log" 2>&1 < /dev/null &
+        echo $! > "$STATE/pid"
+        exit
+    fi
+    python3 "$HERE/machine.py" "$(cat "$STATE/player")" "$(cat "$STATE/commands")" "$STATE" \
+        VBoxHeadless --startvm $ID > "$STATE/log" 2>&1 < /dev/null &
+    echo $! > "$STATE/pid" ;;
+controlvm)
+    is_running || { echo "VBoxManage: error: Machine 'Moz' is not currently running" >&2; exit 1; }
+    case $3 in
+    acpipowerbutton) if [ -n "$MOZ_QEMU" ]; then
+            python3 -c 'import socket, sys, time; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.send(b"system_powerdown\n"); time.sleep(.3)' "$STATE/monitor"
+            exit
+        fi
+        kill -TERM "$(cat "$STATE/pid")" ;;
+    poweroff) kill -KILL "$(cat "$STATE/pid")" ;;
+    esac ;;
+esac

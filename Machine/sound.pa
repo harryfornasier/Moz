@@ -1,2 +1,4 @@
 load-module module-native-protocol-unix auth-anonymous=1 socket=/run/pulse/native
 load-module module-alsa-sink device=hw:0,0 rate=44100 tsched=0 fragments=4 fragment_size=8820
+# So that the Mac can rest while nothing plays.
+load-module module-suspend-on-idle timeout=5

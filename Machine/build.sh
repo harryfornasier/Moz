@@ -20,7 +20,7 @@ dpkg-deb -x "$BUILD/downloads/linux-image-$KERNEL.deb" "$WORK/kernel"
 if [ ! -f "$ROOTFS/moz-packages" ]; then
 echo "Installing the system"
 mmdebstrap --quiet --variant=minbase \
-    --include=busybox-static,curl,ca-certificates,pulseaudio,alsa-utils,e2fsprogs,iproute2,libatomic1 \
+    --include=busybox-static,curl,ca-certificates,pulseaudio,alsa-utils,e2fsprogs,iproute2,libatomic1,socat \
     --aptopt='APT::Install-Recommends "false"' \
     --dpkgopt='path-exclude=/usr/share/doc/*' --dpkgopt='path-include=/usr/share/doc/*/copyright' \
     --dpkgopt='path-exclude=/usr/share/man/*' --dpkgopt='path-exclude=/usr/share/locale/*' \
@@ -30,9 +30,11 @@ mmdebstrap --quiet --variant=minbase \
     --customize-hook='chroot "$1" dpkg-query -W > "$1/moz-packages"' \
     trixie "$ROOTFS" https://deb.debian.org/debian
 fi
-mkdir -p "$ROOTFS"/{data,settings,moz,cd}
-install -m 755 "$HERE/init" "$HERE/network" "$ROOTFS/moz/"
-install -m 644 "$HERE/sound.pa" "$ROOTFS/moz/"
+mkdir -p "$ROOTFS"/{data,moz,cd}
+install -m 755 "$HERE"/{init,command,control,watch,network} "$ROOTFS/moz/"
+install -m 644 "$HERE/sound.pa" "$HERE/common" "$ROOTFS/moz/"
+# Tells Moz which one it runs.
+echo "version $(cat "$HERE"/* | sha256sum | cut -c 1-12)" > "$ROOTFS/etc/moz-version"
 
 echo "Collecting the drivers"
 MODULES=$WORK/kernel/lib/modules/$KERNEL

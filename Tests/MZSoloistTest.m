@@ -1,6 +1,5 @@
-// Installs the real Soloist, and runs it with the translator.  See run.sh.
-//
-// It does not need a real key, as Soloist only checks that when somebody pairs it.
+// Sets up the machine, and talks to the Soloist in it.  See run.sh, which has stand-ins for
+// VirtualBox and the machine.  Those are in Machine/test.sh.
 #import <Foundation/Foundation.h>
 #import "MZConnection.h"
 #import "MZSoloist.h"
@@ -27,30 +26,78 @@ static BOOL MZWait(NSTimeInterval seconds, BOOL (^condition)(void)) {
     return YES;
 }
 
+static MZSoloist *soloist;
+static int failures;
+
+static void MZCheck(BOOL isRight, const char *what) {
+    printf("%s: %s\n", isRight ? "ok" : "FAILED", what);
+    failures += !isRight;
+}
+
+/// Returns the message, or the error.
+static NSString *MZSetUp(NSString *key, BOOL *isDone) {
+    __block NSString *result;
+    [soloist setUpWithKey:key progress:^(NSString *step, double fraction) { printf("  %s\n", [step UTF8String]); }
+               completion:^(NSString *message, NSError *error) {
+        *isDone = error == nil;
+        result = error ? [error localizedDescription] : message;
+    }];
+    MZWait(60, ^{ return (BOOL)(result != nil); });
+    printf("set-up: %s\n", [result UTF8String]);
+    return result;
+}
+
+static BOOL MZTalks(MZListener *listener) {
+    MZConnection *connection = [[MZConnection alloc] initWithAddress:[soloist start]];
+    connection.delegate = listener;
+    [connection open];
+    BOOL isAnswering = MZWait(40, ^{ return (BOOL)(listener.state != nil); });
+    if (!isAnswering) printf("no answer: %s, %s\n", [listener.reason UTF8String], [soloist.problem UTF8String]);
+    [connection close];
+    return isAnswering;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 3) return 2;
-        MZSoloist *soloist = [[MZSoloist alloc] initWithSupport:@(argv[1]) home:@(argv[2])];
-        __block BOOL isDone = NO;
-        __block NSError *failure;
-        [soloist setUpWithKey:@"dummy-key-1" progress:^(NSString *step, double fraction) {} completion:^(NSString *message, NSError *error) {
-            printf("set-up: %s\n", [(error ? [error localizedDescription] : message) UTF8String]);
-            failure = error;
-            isDone = YES;
-        }];
-        if (!MZWait(180, ^{ return isDone; }) || failure || !soloist.isInstalled) return 1;
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"normalizeVolume": @YES}];
+        NSString *home = @(argv[2]);
+        NSString *oldData = [[home stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Soloist/data/credentials"];
+        MZSoloist *(^make)(void) = ^{ return [[MZSoloist alloc] initWithSupport:@(argv[1]) home:home]; };
+        soloist = make();
+        BOOL isDone;
+        MZCheck(soloist.isAvailable && soloist.hasVirtualBox && !soloist.isInstalled && !soloist.hasAPIKey, "nothing is set up");
+        MZSetUp(@"", &isDone);
+        MZCheck(!isDone, "needs a key");
+        MZSetUp(@"wrong", &isDone);
+        MZCheck(!isDone && !soloist.isInstalled && !soloist.hasAPIKey, "tells about a wrong key");
 
-        MZListener *listener = [MZListener new];
-        MZConnection *connection = [[MZConnection alloc] initWithAddress:[soloist start]];
-        connection.delegate = listener;
-        [connection open];
-        BOOL isRunning = MZWait(60, ^{ return (BOOL)(listener.state != nil); });
-        if (isRunning) printf("state: %s\n", [[listener.state description] UTF8String]);
-        else printf("no answer: %s, %s\n", [listener.reason UTF8String], [soloist.problem UTF8String]);
-        [connection close];
-        NSDate *start = [NSDate date];
+        // As if an earlier version had been used.
+        [[NSFileManager defaultManager] createDirectoryAtPath:oldData withIntermediateDirectories:YES attributes:nil error:NULL];
+        [@"key" writeToFile:[oldData stringByAppendingPathComponent:@"api_key"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        MZCheck(soloist.canSetUpAlone, "can use the key of an earlier version");
+        MZSetUp(@"", &isDone);
+        MZCheck(isDone && soloist.isInstalled && !soloist.canSetUpAlone, "is set up");
+        MZCheck(MZTalks([MZListener new]), "Soloist answers");
+
+        // Starts again while the old machine is still turning off, as another Moz does.
         [soloist stop];
-        printf("stopped after %.1f s\n", -[start timeIntervalSinceNow]);
-        return !isRunning;
+        soloist = make();
+        NSDate *start = [NSDate date];
+        MZCheck(soloist.isInstalled && MZTalks([MZListener new]), "Soloist answers after a restart");
+        printf("  after %.1f s\n", -[start timeIntervalSinceNow]);
+        MZSetUp(@"key-2", &isDone);
+        MZCheck(isDone, "updates");
+
+        // The machine ends by itself.
+        NSTask *kill = [NSTask launchedTaskWithLaunchPath:@"/bin/sh"
+            arguments:@[@"-c", @"kill -9 $(cat \"$0/VirtualBox/fake/pid\"); pkill -f \"mock.py $1\"", home,
+                        [[[soloist start] componentsSeparatedByString:@":"] lastObject]]];
+        [kill waitUntilExit];
+        MZCheck(MZWait(10, ^{ return (BOOL)([soloist.problem length] > 0); }), "notices the end of the machine");
+        printf("  %s\n", [soloist.problem UTF8String]);
+        MZCheck(MZTalks([MZListener new]), "starts the machine again");
+        // Quitting without another word must turn it off.
     }
+    return failures != 0;
 }

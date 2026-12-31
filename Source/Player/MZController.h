@@ -34,6 +34,8 @@ typedef NS_ENUM(NSInteger, MZPlaybackState) {
 @property (nonatomic, readonly) MZTrack *track;
 /// Somebody else uses our Soloist, for example from a phone.
 @property (nonatomic, readonly) BOOL isExternal;
+/// Is there a Soloist that is connected to an account?
+@property (nonatomic, readonly) BOOL isLinked;
 /// Like `state`, but already as the user has asked for.
 @property (nonatomic, readonly) BOOL looksPlaying;
 /// From 0 to 1.

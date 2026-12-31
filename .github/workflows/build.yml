@@ -12,7 +12,34 @@ permissions:
   contents: read
 
 jobs:
+  # The Linux inside of Moz.  Only gets made again when it changes.
+  machine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: build/moz-linux.iso
+          key: machine-${{ hashFiles('Machine/**') }}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends kmod cpio mmdebstrap debian-archive-keyring \
+              squashfs-tools xorriso isolinux syslinux-common qemu-system-x86 qemu-utils
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: sudo Machine/build.sh
+      - run: sudo Machine/test.sh
+        timeout-minutes: 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: machine
+          path: build/moz-linux.iso
+          compression-level: 0
+          retention-days: 3
+
   build:
+    needs: machine
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -26,6 +53,10 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y clang lld llvm
+      - uses: actions/download-artifact@v4
+        with:
+          name: machine
+          path: build
       - run: Scripts/build.sh --tests
       - uses: actions/upload-artifact@v4
         with:
@@ -46,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, soloist, tour, streaming, single]
+        part: [tests, soloist, tour, install, single]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

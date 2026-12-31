@@ -18,6 +18,8 @@ extern NSString *const MZPlayerDidFailNotification;
 /// For quitting.
 - (void)stopSoloist;
 
+/// Is Soloist running, and connected to an account?
+@property (nonatomic, readonly) BOOL isLinked;
 @property (nonatomic, readonly) MZTrack *track;
 @property (nonatomic, readonly) MZPlaybackState state;
 @property (nonatomic, readonly) BOOL looksPlaying;

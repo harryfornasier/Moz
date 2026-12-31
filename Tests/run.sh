@@ -1,12 +1,12 @@
 #!/bin/bash
 # Runs the tests on a Mac, after `Scripts/build.sh --tests`.
 #
-# usage: Tests/run.sh [tests] [tour] [soloist] [streaming] [single]
+# usage: Tests/run.sh [tests] [tour] [soloist] [install] [single]
 #
 #   tests      everything but the windows, against mock.py
 #   tour       opens the app, clicks through it, and puts pictures into build/pictures
-#   soloist    downloads Soloist, and runs it with the translator
-#   streaming  runs programs that do the same as Soloist does while it plays, with the translator
+#   soloist    sets up and runs the machine, with stand-ins for VirtualBox and Linux
+#   install    opens the download of VirtualBox like Moz does, but without installing it
 #   single     opens two copies of the app, of which one must quit
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -20,26 +20,7 @@ MOCK=$!
 WATCHDOG=$!
 trap 'kill $WATCHDOG $MOCK 2>/dev/null; wait $MOCK 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 50); do curl -s http://127.0.0.1:9191/log > /dev/null && break; sleep 0.1; done
-[ $# -gt 0 ] || set -- tests tour soloist streaming single
-
-# Runs a Linux program from build/tests/linux.
-translated() {
-    local name=$1
-    shift
-    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt BLINK_OVERLAYS=":$BUILD/Moz.app/Contents/Resources/Soloist/linux" \
-        "$BUILD/Moz.app/Contents/Resources/Soloist/blink" -L "$WORK/$name.log" "$@"
-}
-
-# Downloads a file from where Soloist gets its music, like it does that: first the start, and
-# the rest over the same connection, slower than it could arrive.
-download() {
-    local url=https://soloist-builds.spotifycdn.com/soloist_release_x86_64.tar.gz linux=$BUILD/tests/linux
-    curl -fsS -r 0-6000000 -o "$WORK/expected" "$url" || return
-    # shellcheck disable=SC2054
-    translated curl "$linux/ld-linux-x86-64.so.2" --library-path "$linux" "$linux/curl" -fsS -m 60 -r 0-131071 "$url" \
-        --next -fsS -m 60 --limit-rate 1M -r 131072-6000000 "$url" > "$WORK/actual" || return
-    cmp "$WORK/expected" "$WORK/actual" && echo "downloaded $(wc -c < "$WORK/actual") bytes"
-}
+[ $# -gt 0 ] || set -- tests tour soloist install single
 
 mocked() {
     "$@" -supportDirectory "$WORK/$RANDOM" -apiURL http://127.0.0.1:9191 -accountsURL http://127.0.0.1:9191 \
@@ -70,15 +51,36 @@ for part in "$@"; do
             pgrep -f "$WORK/Two.app/Contents/MacOS/Moz" > /dev/null || { echo "FAILED: the second is not running"; FAILED=1; }
             ! pgrep -f "$WORK/One.app/Contents/MacOS/Moz" > /dev/null || { echo "FAILED: the first is still running"; FAILED=1; }
             pkill -f "$WORK/Two.app/Contents/MacOS/Moz" ;;
-        soloist) "$BUILD/tests/MZSoloistTest" "$BUILD/Moz.app/Contents/Resources/Soloist" "$WORK/soloist" \
-            -certificatePath "$BUILD/libraries/cacert.pem" -supportDirectory "$WORK/support" || FAILED=1 ;;
-        streaming)
-            python3 -c 'import time; t = time.time(); [time.sleep(.02) for i in range(30)]; print("late: %.1f ms without the translator" % ((time.time() - t) / 30 * 1000 - 20))'
-            "$BUILD/Moz.app/Contents/Resources/Soloist/checks/check.sh" || FAILED=1
-            for kind in files memory network code; do
-                translated "$kind" "$BUILD/tests/linux/streaming" "$kind" || { FAILED=1; tail -n 40 "$WORK/$kind.log"; }
-            done
-            download || { FAILED=1; tail -n 40 "$WORK/curl.log"; } ;;
+        soloist)
+            export MOZ_VBOXMANAGE=$PWD/Tests/machine/VBoxManage
+            HOME_DIRECTORY=$WORK/support/Machine
+            mkdir -p "$WORK/support"
+            "$BUILD/tests/MZSoloistTest" "$BUILD/Moz.app/Contents/Resources/Machine" "$HOME_DIRECTORY" \
+                -certificatePath "$BUILD/libraries/cacert.pem" -supportDirectory "$WORK/support" || FAILED=1
+            # The machine turns off after us.
+            for _ in $(seq 100); do pgrep -f 'machine\.(sh|py)' > /dev/null || break; sleep 0.1; done
+            ! pgrep -lf 'machine\.(sh|py)' || { echo "FAILED: the machine is still running"; FAILED=1; }
+            cat "$HOME_DIRECTORY/machine.log" ;;
+        install)
+            url=$(sed -n 's/.*MZVirtualBoxURL = @"\(.*\)";/\1/p' Source/Player/MZSoloist.m)
+            hash=$(sed -n 's/.*MZVirtualBoxHash = @"\(.*\)";/\1/p' Source/Player/MZSoloist.m)
+            curl -fsS -o "$WORK/image.dmg" "$url"
+            echo "$hash  $WORK/image.dmg" | shasum -a 256 -c || FAILED=1
+            # In place of the one that asks for the password.  $ANSWER is what the user does.
+            mkdir "$WORK/bin"
+            # shellcheck disable=SC2016
+            printf '%s\n' '#!/bin/bash' 'cat > "$SCRIPT"' 'pkgutil --check-signature "$2" | head -n 4 >&3' '[ -z "$ANSWER" ] || echo "$ANSWER" >&2' \
+                '[ -z "$ANSWER" ]' > "$WORK/bin/osascript"
+            chmod +x "$WORK/bin/osascript"
+            exec 3>&1
+            export SCRIPT=$WORK/script.applescript
+            for answer in "" "0:1: execution error: User canceled. (-128)" "0:1: execution error: It is broken. (1)"; do
+                ANSWER=$answer PATH=$WORK/bin:$PATH "$BUILD/Moz.app/Contents/Resources/Machine/install.sh" "$WORK/image.dmg"
+                echo "code $?"
+            done | tee "$WORK/codes"
+            [ "$(grep code "$WORK/codes" | tr '\n' ' ')" = "code 0 code 128 code 1 " ] || FAILED=1
+            osacompile -o "$WORK/script.scpt" "$SCRIPT" || FAILED=1
+            ! hdiutil info | grep moz-install || FAILED=1 ;;
     esac
 done
 exit $FAILED

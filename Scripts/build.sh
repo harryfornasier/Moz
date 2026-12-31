@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds build/Moz.app and an archive of it, on a Mac or on Linux.
-# On Linux this needs clang, lld, llvm, make, patch, python3, curl and xz.
+# On Linux this needs clang, lld, llvm, make, python3, curl and xz,
+# and build/moz-linux.iso from Machine/build.sh.
 #
 #   --tests    also build build/tests, which has the programs for Tests/run.sh
 set -euo pipefail
@@ -9,8 +10,10 @@ source "$(dirname "$0")/common.sh"
 VERSION=${MOZ_VERSION:-1.0}
 
 "$ROOT/Scripts/build-libraries.sh"
-"$ROOT/Scripts/build-runtime.sh"
-[ "$(uname -sm)" != "Linux x86_64" ] || "$ROOT/Scripts/build-checks.sh"
+if [ ! -f "$BUILD/moz-linux.iso" ]; then
+    echo "error: build/moz-linux.iso is missing, which Machine/build.sh makes on Linux" >&2
+    exit 1
+fi
 
 SDK=$(mavericks_sdk)
 OBJECTS=$BUILD/objects
@@ -40,7 +43,7 @@ rm -rf "$OBJECTS"
 compile "$ROOT"/Source/*/*.m
 APP=$BUILD/Moz.app
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Soloist"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Machine"
 link "$APP/Contents/MacOS/Moz" "$OBJECTS"/*.o
 STRIP=$(command -v llvm-strip || command -v strip)
 "$STRIP" -x "$APP/Contents/MacOS/Moz"
@@ -48,12 +51,11 @@ sed "s/@VERSION@/$VERSION/" "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.p
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp "$ROOT/Resources/Moz.icns" "$APP/Contents/Resources/"
 cp "$BUILD/libraries/cacert.pem" "$APP/Contents/Resources/"
-cp -R "$BUILD/runtime/blink" "$BUILD/runtime/linux" "$BUILD/runtime/status.sh" "$APP/Contents/Resources/Soloist/"
-[ ! -d "$BUILD/checks" ] || cp -R "$BUILD/checks" "$APP/Contents/Resources/Soloist/"
+cp "$BUILD/moz-linux.iso" "$ROOT"/Machine/{machine,install,status}.sh "$APP/Contents/Resources/Machine/"
 mkdir "$APP/Contents/Resources/Licenses"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/Licenses/Moz.txt"
-cp "$BUILD"/libraries/licenses/* "$BUILD"/runtime/licenses/* "$APP/Contents/Resources/Licenses/"
-python3 "$ROOT/Scripts/check-mavericks.py" "$APP/Contents/MacOS/Moz" "$(runtime_sdk)"
+cp "$BUILD"/libraries/licenses/* "$ROOT/Machine/Linux.txt" "$APP/Contents/Resources/Licenses/"
+python3 "$ROOT/Scripts/check-mavericks.py" "$APP/Contents/MacOS/Moz" "$(newer_sdk)"
 
 (cd "$BUILD" && rm -f Moz.tar.gz && COPYFILE_DISABLE=1 tar -czf Moz.tar.gz Moz.app)
 echo "Built $APP"
@@ -69,14 +71,5 @@ if [ "${1:-}" = --tests ]; then
     link "$BUILD/tests/MZSoloistTest" "$OBJECTS/MZSoloistTest.o" "${CORE[@]}"
     link "$BUILD/tests/MZTour" "$OBJECTS/MZTour.o" "${ALL[@]}"
     rm "$BUILD/tests/main.o"
-    # Linux programs for the translator, which only Linux can build.
-    if [ "$(uname)" = Linux ]; then
-        rm -rf "$BUILD/tests/linux"
-        mkdir "$BUILD/tests/linux"
-        cp "$BUILD/checks/streaming" "$BUILD/tests/linux/"
-        curl=/usr/bin/curl
-        ldd "$curl" | grep -o '/[^ ]*' | xargs -I {} cp -L {} "$BUILD/tests/linux/"
-        cp "$curl" "$BUILD/tests/linux/"
-    fi
     echo "Built $BUILD/tests"
 fi

@@ -48,6 +48,7 @@ NSString *const MZPlayerDidFailNotification = @"MZPlayerDidFail";
     NSString *address = external ?: (soloist.isAvailable ? [soloist start] : nil);
     if (address == _address || [address isEqual:_address]) return;
     [_connection close];
+    [MZSoloist shared].isConnected = NO;
     _connection = nil;
     _address = address;
     [_controller didDisconnect:@"it is still starting" isFinal:NO now:MZMonotonicTime()];
@@ -65,12 +66,16 @@ NSString *const MZPlayerDidFailNotification = @"MZPlayerDidFail";
 #pragma mark Connection
 
 - (void)connectionDidOpen:(MZConnection *)connection {
-    if (_isLocal) [[MZSoloist shared] note:@"== connected"];
+    if (_isLocal) {
+        [MZSoloist shared].isConnected = YES;
+        [[MZSoloist shared] note:@"== connected"];
+    }
     if (connection == _connection) [_controller didConnect:MZMonotonicTime()];
 }
 
 - (void)connection:(MZConnection *)connection didClose:(NSString *)reason {
     if (connection != _connection) return;
+    if (_isLocal) [MZSoloist shared].isConnected = NO;
     // Why Soloist has ended helps more than that nothing answers.
     NSString *problem = _isLocal ? [MZSoloist shared].problem : nil;
     [_controller didDisconnect:problem ?: reason isFinal:problem != nil now:MZMonotonicTime()];
@@ -148,6 +153,7 @@ static NSString *MZDescribe(NSDictionary *message) {
 
 #pragma mark State
 
+- (BOOL)isLinked { return _controller.isLinked; }
 - (MZTrack *)track { return _controller.track; }
 - (MZPlaybackState)state { return _controller.state; }
 - (BOOL)looksPlaying { return _controller.looksPlaying; }

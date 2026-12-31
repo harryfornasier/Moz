@@ -1,0 +1,68 @@
+#!/bin/sh
+# Answers commands from Moz: one per line, until an empty line.  The last line of the
+# answer is "ok", or "failed" and the reason.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8
+. /moz/common
+failed() { rm -f /run/hold; echo "failed $*"; exit; }
+while read -r command value && [ -n "$command" ]; do
+    [ -f /run/ready ] || failed "it is still starting"
+    case $command in
+    update)
+        i=0
+        until [ -f /run/online ]; do
+            i=$((i + 1))
+            [ $i -gt 60 ] && failed "it got no address from your router"
+            sleep 0.5
+        done
+        answer=$(get_soloist 2>&1) || failed "$(echo "$answer" | tail -n 1)"
+        echo "$answer"
+        restart=1 ;;
+    key)
+        [ -x $PROGRAM ] || failed "Soloist is not installed"
+        hold_soloist
+        # Never tells the key, not even in an error.
+        printf '%s\n' "$value" | $AS_MOZ $PROGRAM setup-api-key --data-dir /data/soloist > /dev/null 2>&1 ||
+            failed "Soloist did not accept the API key"
+        restart=1 ;;
+    normalization)
+        case $value in off | quiet | normal | loud) ;; *) failed "unknown value" ;; esac
+        if [ "$(cat /data/normalization 2> /dev/null)" != "$value" ]; then
+            echo "$value" > /data/normalization
+            restart=1
+        fi ;;
+    import)
+        # The data of a Soloist that ran elsewhere: a base64 archive, which ends with a dot.
+        rm -rf /run/import
+        mkdir /run/import
+        while read -r line && [ "$line" != . ]; do echo "$line"; done | base64 -d |
+            tar -xzf - -C /run/import --no-same-owner && [ -f /run/import/credentials/api_key ] ||
+            failed "this data is damaged"
+        hold_soloist
+        rm -rf /data/soloist
+        cp -R /run/import /data/soloist
+        rm -rf /run/import
+        chown -R moz:moz /data/soloist
+        chmod 700 /data/soloist
+        restart=1 ;;
+    status)
+        [ -x $PROGRAM ] && echo "installed"
+        [ -f /data/soloist/credentials/api_key ] && echo "key"
+        [ -f /run/soloist ] && echo "running"
+        [ -f /run/online ] && echo "online"
+        [ -f /run/ended ] && echo "ended $(cat /run/ended)"
+        cat /etc/moz-version ;;
+    report)
+        busybox uptime
+        date -u
+        busybox free -m
+        df -h /data
+        ip -4 address show dev eth0
+        busybox ps
+        tail -n 40 /run/sound.log ;;
+    *) failed "unknown command" ;;
+    esac
+done
+rm -f /run/hold
+[ -n "$restart" ] && stop_soloist
+sync
+echo ok

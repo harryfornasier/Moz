@@ -16,7 +16,7 @@ static const NSTimeInterval MZStartTimeout = 20;
 /// Soloist logs in by itself after it has started, which takes a moment.
 static const NSTimeInterval MZLoginTimeout = 12;
 /// Starting Soloist can take long on old Macs.
-static const NSTimeInterval MZConnectTimeout = 45;
+static const NSTimeInterval MZConnectTimeout = 90;
 /// "Previous" goes to the start of the track after this.
 static const NSTimeInterval MZPreviousThreshold = 3;
 /// How long to believe that Soloist will do as it was told.
@@ -125,6 +125,7 @@ typedef struct {
 #pragma mark State
 
 - (MZTrack *)track { return _current ? _current.track : _external; }
+- (BOOL)isLinked { return _link == MZLinkReady; }
 - (BOOL)isExternal { return !_current && _external; }
 
 - (MZPlaybackState)state {

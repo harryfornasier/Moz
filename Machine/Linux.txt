@@ -1,0 +1,12 @@
+"moz-linux.iso" is a small Linux made of unmodified packages of Debian, and of the scripts
+in "Machine" of https://github.com/harryfornasier/Moz, where Machine/build.sh makes it.
+
+Its programs have licenses of their own, many of them the GNU GPL or LGPL.  They are in
+/usr/share/doc/PACKAGE/copyright of that Linux, and /moz-packages lists all packages and
+their versions.  You can get the source code of each of them from Debian:
+
+    https://snapshot.debian.org/                        every version of every package
+    https://archive.debian.org/debian-security/         the Linux kernel, package "linux"
+
+It does not contain Spotify Soloist, which Moz downloads from Spotify.
+VirtualBox is not a part of Moz either, and comes from https://www.virtualbox.org.

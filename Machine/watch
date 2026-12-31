@@ -1,0 +1,25 @@
+#!/bin/sh
+# Notices when the Mac has slept, or is in another network.
+. /moz/common
+changes=$(cat /sys/class/net/eth0/carrier_changes)
+while sleep 2; do
+    renew=
+    # Our clock stands still while the Mac sleeps, the one of the machine does not.
+    ahead=$(($(cat /sys/class/rtc/rtc0/since_epoch) - $(date +%s)))
+    if [ $ahead -gt 3 ] || [ $ahead -lt -3 ]; then
+        busybox hwclock -s -u
+        [ $ahead -gt 30 ] && renew=1
+    fi
+    now=$(cat /sys/class/net/eth0/carrier_changes)
+    if [ "$now" != "$changes" ] && [ "$(cat /sys/class/net/eth0/carrier 2> /dev/null)" = 1 ]; then
+        changes=$now
+        renew=1
+    fi
+    if [ -n "$renew" ]; then
+        say "asking the router for an address again"
+        # Forget the old one first, as it can be from another network.
+        kill -USR2 "$(cat /run/udhcpc)"
+        sleep 0.5
+        kill -USR1 "$(cat /run/udhcpc)"
+    fi
+done
