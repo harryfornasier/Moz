@@ -282,10 +282,20 @@ static void MZTestViews(MZMainWindow *main) {
     MZNowPlaying *side = MZFind(window.contentView, [MZNowPlaying class]);
     NSView *picture = side.subviews[1], *list = side.subviews[0];
     for (int i = 0; i < 2; i++) {
+        // Every step, as looking from time to time can miss all of them.
+        NSMutableArray *steps = [NSMutableArray array];
+        id observer = [[NSNotificationCenter defaultCenter] addObserverForName:NSViewFrameDidChangeNotification object:picture queue:nil
+            usingBlock:^(NSNotification *note) {
+            CGFloat top = NSMaxY(picture.frame);
+            if (top <= 0 || NSMinY(picture.frame) >= 0) return;
+            if (i && ![steps count]) MZDrawPicture(@"29-sliding", side);
+            [steps addObject:@(top)];
+        }];
         [main toggleNowPlaying:nil];
-        MZExpect(MZWait(2, ^{ return (BOOL)(NSMinY(picture.frame) < 0 && NSMaxY(picture.frame) > 0); }), @"slides the cover");
-        if (i) MZDrawPicture(@"29-sliding", side);
         MZPause(1);
+        [[NSNotificationCenter defaultCenter] removeObserver:observer];
+        printf("steps: %s\n", [[steps componentsJoinedByString:@" "] UTF8String]);
+        MZExpect([steps count] > 0, @"slides the cover");
         MZExpect(picture.isHidden == !i && NSMinY(list.frame) == (i ? NSMaxY(picture.frame) : 0), @"has moved the cover");
         if (!i) MZPicture(@"28-no-cover", window);
     }

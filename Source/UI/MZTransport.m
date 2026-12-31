@@ -54,8 +54,8 @@ static void MZAddTriangle(NSBezierPath *path, CGFloat base, CGFloat tip, CGFloat
             MZAddTriangle(path, x - 7.5, x + 0.5, y, 10.5);
             break;
         case MZIconPause:
-            [path appendBezierPathWithRect:NSMakeRect(x - 6, y - 7.5, 4, 15)];
-            [path appendBezierPathWithRect:NSMakeRect(x + 2, y - 7.5, 4, 15)];
+            [path appendBezierPathWithRect:NSMakeRect(x - 6.5, y - 7.5, 5, 15)];
+            [path appendBezierPathWithRect:NSMakeRect(x + 1.5, y - 7.5, 5, 15)];
             break;
         default:
             MZAddTriangle(path, x - 5.5, x + 9.5, y, 15);
