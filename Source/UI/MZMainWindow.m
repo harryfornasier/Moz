@@ -229,7 +229,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
         item.view = view;
         item.label = @"Volume";
     } else if ([identifier isEqual:@"display"]) {
-        size = NSMakeSize(280, 46);
+        size = NSMakeSize(250, 46);
         maximum = NSMakeSize(4000, 46);
         item.view = [[MZDisplay alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
         item.label = @"Now Playing";
@@ -249,8 +249,9 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
         item.view = _upNextButton;
         item.label = @"Up Next";
     } else if ([identifier isEqual:@"search"]) {
-        size = NSMakeSize(190, 22);
-        _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+        size = NSMakeSize(150, 22);
+        maximum = NSMakeSize(190, 22);
+        _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, maximum.width, maximum.height)];
         [[_search cell] setPlaceholderString:@"Search Spotify"];
         // Every search counts against the limit of the user, so not for every letter.
         [[_search cell] setSendsWholeSearchString:YES];

@@ -204,6 +204,7 @@ static void MZTour(void) {
     [main showSongs:nil];
     [window setFrame:NSMakeRect(100, 100, window.minSize.width, window.minSize.height) display:YES];
     MZPicture(@"15-small", window);
+    MZExpect([window.toolbar.visibleItems count] == [window.toolbar.items count], @"shows the whole toolbar in a small window");
 
     NSMenu *controls = [[NSApp mainMenu] itemWithTitle:@"Controls"].submenu;
     [controls update];
