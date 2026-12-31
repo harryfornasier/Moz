@@ -181,7 +181,7 @@ static const CGFloat MZTimeWidth = 44;
     NSFont *font = [NSFont systemFontOfSize:9];
     if (player.state == MZPlaybackLoading) {
         // In place of the bar, as there is no position yet.
-        MZDrawText(@"Loading\u2026", NSMakeRect(NSMinX(bar), 1, NSWidth(bar), 11), font, color, NSCenterTextAlignment);
+        MZDrawText(@"Loading\u2026", NSMakeRect(NSMinX(bar), 2, NSWidth(bar), 11), font, color, NSCenterTextAlignment);
         return;
     }
     NSString *elapsed = MZFormatTime(position);

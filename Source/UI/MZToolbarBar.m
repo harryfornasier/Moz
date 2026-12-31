@@ -4,7 +4,7 @@
 static const CGFloat MZTransportLeft = 37;
 static const CGFloat MZVolumeLeft = 160;
 static const CGFloat MZDisplayLeft = 314;
-static const CGFloat MZDisplayGap = 32;
+static const CGFloat MZDisplayGap = 29;
 static const CGFloat MZSearchGap = 28;
 static const CGFloat MZSearchRight = 25;
 static const CGFloat MZSearchWidth = 126;

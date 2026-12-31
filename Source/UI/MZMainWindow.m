@@ -275,7 +275,8 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
 
 - (NSSearchField *)searchField {
     NSSearchField *field = [[NSSearchField alloc] initWithFrame:NSMakeRect(0, 0, 126, 22)];
-    [[field cell] setPlaceholderString:@"Search Spotify"];
+    [[field cell] setPlaceholderString:@"Search"];
+    field.toolTip = @"Search Spotify";
     // Every search counts against the limit of the user, so not for every letter.
     [[field cell] setSendsWholeSearchString:YES];
     [[field cell] setRecentsAutosaveName:@"Searches"];

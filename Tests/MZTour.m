@@ -326,7 +326,7 @@ static void MZTour(void) {
     MZTestSpacing(window);
     NSView *display = MZToolbarView(window, @"display");
     NSRect rect = [display convertRect:display.bounds toView:nil];
-    MZExpect(fabs(NSMinX(rect) - 314.5) < 3 && fabs(NSMaxX(rect) - 681) < 3, @"has the display where iTunes has it");
+    MZExpect(fabs(NSMinX(rect) - 314.5) < 1.5 && fabs(NSMaxX(rect) - 681) < 1.5, @"has the display where iTunes has it");
     wide.size.width = NSWidth(window.screen.visibleFrame);
     [window setFrame:wide display:YES];
     MZTestSpacing(window);
