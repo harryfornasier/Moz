@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import zlib
+from socketserver import TCPServer
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -404,6 +405,11 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+
+    def server_bind(self):
+        # The one of HTTPServer looks up our name, which takes half a minute on some Macs.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
     def handle_error(self, request, address):
         # Cancelled requests break off, which is fine.

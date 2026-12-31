@@ -13,7 +13,7 @@ hide_secrets() {
     MOZ_HOME=$HOME perl -pe '
         s/\Q$ENV{MOZ_HOME}\E/~/g;
         s/[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+/<hidden>/g;
-        s/((user|account|login)[ _]?(name|id)?"?[:=] *)[^ ,;]+/$1<hidden>/gi;
+        s/((user|account|login)[ _]?(name|id)?"?[:=] *)[^ ,;\n]+/$1<hidden>/gi;
         s/logged in as .*/logged in as <hidden>/;
         s/(spotify:(track|episode|playlist|album|artist|user):)\w+/$1<hidden>/g;
         s/[A-Za-z0-9_=+-]{16,}/$& =~ m{^[a-z_]+=?$} ? $& : "<hidden>"/ge'

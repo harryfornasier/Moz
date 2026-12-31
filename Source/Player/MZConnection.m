@@ -117,8 +117,9 @@ static NSString *MZReason(CURLcode code) { return @(curl_easy_strerror(code)); }
 - (NSString *)communicate:(CURL *)curl {
     curl_easy_setopt(curl, CURLOPT_URL, [[@"ws://" stringByAppendingString:_address] UTF8String]);
     curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    // An attempt while Linux is still starting can wait for nothing, so it is better to try again soon.
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 4L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_PROXY, "");
     CURLcode code = curl_easy_perform(curl);
