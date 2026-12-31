@@ -1,6 +1,8 @@
 #import "MZTrackTable.h"
 #import "MZActions.h"
+#import "MZControls.h"
 #import "MZIcons.h"
+#import "MZImages.h"
 #import "MZPlayer.h"
 #import "MZUtil.h"
 
@@ -12,9 +14,11 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
 @end
 
 @interface MZTrackTable () <NSTableViewDataSource, NSTableViewDelegate>
-- (void)playSelection;
 - (void)deleteSelection;
 - (NSArray *)selection;
+/// The songs of an album if there is its cover, or an empty range.
+- (NSRange)albumAt:(NSPoint)point;
+- (void)drawAlbums:(NSRect)dirtyRect;
 @end
 
 @implementation MZTableView
@@ -28,10 +32,31 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
     else [super keyDown:event];
 }
 
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    [self.owner drawAlbums:dirtyRect];
+}
+
+/// A click on a cover selects all of its songs.
+- (void)mouseDown:(NSEvent *)event {
+    NSRange album = [self.owner albumAt:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (!album.length) {
+        [super mouseDown:event];
+        return;
+    }
+    [self.window makeFirstResponder:self];
+    [self selectRowIndexes:[NSIndexSet indexSetWithIndexesInRange:album]
+      byExtendingSelection:([event modifierFlags] & (NSCommandKeyMask | NSShiftKeyMask)) != 0];
+    if ([event clickCount] == 2) [self.owner playSelection];
+}
+
 - (NSMenu *)menuForEvent:(NSEvent *)event {
-    NSInteger row = [self rowAtPoint:[self convertPoint:[event locationInWindow] fromView:nil]];
+    NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSInteger row = [self rowAtPoint:point];
     if (row < 0) return nil;
-    if (![self isRowSelected:row]) [self selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
+    NSRange album = [self.owner albumAt:point];
+    if (album.length) [self selectRowIndexes:[NSIndexSet indexSetWithIndexesInRange:album] byExtendingSelection:NO];
+    else if (![self isRowSelected:row]) [self selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
     return [MZActions menuForItems:[self.owner selection] playlist:self.owner.playlist];
 }
 
@@ -43,11 +68,6 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
     [pasteboard setString:[[tracks valueForKey:@"link"] componentsJoinedByString:@"\n"] forType:NSPasteboardTypeString];
 }
 
-@end
-
-/// Text in the middle of the row, as text fields put it at the top.
-@interface MZTextCell : NSTextFieldCell
-@property (nonatomic) BOOL showsExplicit;
 @end
 
 @implementation MZTextCell
@@ -94,7 +114,12 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
 }
 @end
 
+static const CGFloat MZAlbumCover = 88;
+
 @implementation MZTrackTable {
+    /// Ranges of songs in a row that are of the same album, if there are covers.
+    NSArray *_albums;
+    BOOL _hasCovers;
     MZTableView *_table;
     NSScrollView *_scroll;
     NSArray *_sorted;
@@ -119,11 +144,14 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
         _table.gridStyleMask = NSTableViewSolidVerticalGridLineMask;
         _table.gridColor = [NSColor colorWithCalibratedWhite:0.88 alpha:1];
 
+        _hasCovers = [columns containsObject:@"cover"];
+        if (_hasCovers) [self addColumn:@"cover" title:@"Album by Artist" width:250 cell:[[NSTextFieldCell alloc] initTextCell:@""]];
         [self addColumn:@"playing" title:@"" width:16 cell:[MZPlayingCell new]];
         NSDictionary *titles = @{@"number": @"#", @"name": @"Name", @"time": @"Time", @"artist": @"Artist", @"album": @"Album",
                                  @"date": @"Date"};
         NSDictionary *widths = @{@"number": @30, @"name": @250, @"time": @46, @"artist": @170, @"album": @190, @"date": @84};
         for (NSString *column in columns) {
+            if ([column isEqual:@"cover"]) continue;
             MZTextCell *cell = [[MZTextCell alloc] initTextCell:@""];
             cell.font = [NSFont systemFontOfSize:12];
             cell.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -138,6 +166,9 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
         // After the columns exist, so that their widths are restored.
         _table.autosaveName = [@"Songs-" stringByAppendingString:name];
         _table.autosaveTableColumns = YES;
+        if (_hasCovers && ![[_table sortDescriptors] count]) {
+            _table.sortDescriptors = @[[_table tableColumnWithIdentifier:@"cover"].sortDescriptorPrototype];
+        }
         [_table setDraggingSourceOperationMask:NSDragOperationCopy forLocal:YES];
         [_table setDraggingSourceOperationMask:NSDragOperationCopy forLocal:NO];
         // The columns shrink and grow by as much as this does, so start with one that fits.
@@ -174,7 +205,7 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
         column.resizingMask = NSTableColumnNoResizing;
     } else {
         BOOL isFlexible = [@[@"name", @"artist", @"album"] containsObject:identifier];
-        column.minWidth = isFlexible ? 70 : 28;
+        column.minWidth = [identifier isEqual:@"cover"] ? MZAlbumCover + 60 : isFlexible ? 70 : 28;
         column.resizingMask = NSTableColumnUserResizingMask | (isFlexible ? NSTableColumnAutoresizingMask : 0);
         column.sortDescriptorPrototype = [NSSortDescriptor sortDescriptorWithKey:identifier ascending:YES];
     }
@@ -201,12 +232,27 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
         self.tracks = [_tracks arrayByAddingObjectsFromArray:tracks];
         return;
     }
-    _sorted = _tracks = [_tracks arrayByAddingObjectsFromArray:tracks];
+    _tracks = [_tracks arrayByAddingObjectsFromArray:tracks];
+    [self sort];
     [_table noteNumberOfRowsChanged];
     _isAtEnd = NO;
 }
 
 - (void)sort {
+    [self sortTracks];
+    if (!_hasCovers) return;
+    NSMutableArray *albums = [NSMutableArray array];
+    NSUInteger start = 0, count = [_sorted count];
+    for (NSUInteger i = 1; i <= count; i++) {
+        MZAlbum *album = [_sorted[start] album];
+        if (i < count && album && [album isEqual:[_sorted[i] album]]) continue;
+        [albums addObject:[NSValue valueWithRange:NSMakeRange(start, i - start)]];
+        start = i;
+    }
+    _albums = albums;
+}
+
+- (void)sortTracks {
     NSSortDescriptor *descriptor = [[_table sortDescriptors] firstObject];
     NSString *key = descriptor.key;
     // Songs come in the order of the list, and the numbers only say so.
@@ -217,10 +263,27 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
     }
     NSComparisonResult (^byAlbum)(MZTrack *, MZTrack *) = ^(MZTrack *a, MZTrack *b) {
         NSComparisonResult result = [a.album.name ?: @"" localizedStandardCompare:b.album.name ?: @""];
+        // Others can have the same name.
+        if (result == NSOrderedSame) result = [a.album.uri ?: @"" compare:b.album.uri ?: @""];
         if (result == NSOrderedSame) result = [@(a.discNumber) compare:@(b.discNumber)];
         if (result == NSOrderedSame) result = [@(a.trackNumber) compare:@(b.trackNumber)];
         return result;
     };
+    if ([key isEqual:@"cover"]) {
+        // The songs of an album stay in their order, whatever the direction is.
+        BOOL isReversed = !descriptor.ascending;
+        _sorted = [_tracks sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(MZTrack *a, MZTrack *b) {
+            NSString *first = [a.album.artistNames length] ? a.album.artistNames : a.artistNames;
+            NSString *second = [b.album.artistNames length] ? b.album.artistNames : b.artistNames;
+            NSComparisonResult result = [first localizedStandardCompare:second];
+            if (result == NSOrderedSame) {
+                result = byAlbum(a, b);
+                if (a.album && [a.album isEqual:b.album]) return result;
+            }
+            return isReversed ? -result : result;
+        }];
+        return;
+    }
     NSComparator compare = @{
         @"name": ^(MZTrack *a, MZTrack *b) { return [a.name localizedStandardCompare:b.name]; },
         @"time": ^(MZTrack *a, MZTrack *b) { return [@(a.duration) compare:@(b.duration)]; },
@@ -244,6 +307,8 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
     return [rows count] && [rows lastIndex] < [_sorted count] ? [_sorted objectsAtIndexes:rows] : @[];
 }
 
+- (MZTrack *)selectedTrack { return [[self selection] firstObject]; }
+
 - (void)select:(MZTrack *)track {
     NSUInteger row = track ? [_sorted indexOfObject:track] : NSNotFound;
     if (row == NSNotFound) return;
@@ -263,10 +328,70 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
 
 - (void)playerDidChange {
     NSRange rows = [_table rowsInRect:[_table visibleRect]];
-    [_table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndexesInRange:rows] columnIndexes:[NSIndexSet indexSetWithIndex:0]];
+    [_table reloadDataForRowIndexes:[NSIndexSet indexSetWithIndexesInRange:rows] 
+                          columnIndexes:[NSIndexSet indexSetWithIndex:[_table columnWithIdentifier:@"playing"]]];
+}
+
+#pragma mark Albums
+
+- (NSRange)albumAt:(NSPoint)point {
+    NSInteger row = [_table rowAtPoint:point];
+    if (!_hasCovers || row < 0 || [_table columnAtPoint:point] != [_table columnWithIdentifier:@"cover"]) return NSMakeRange(0, 0);
+    for (NSValue *album in _albums) if (NSLocationInRange(row, [album rangeValue])) return [album rangeValue];
+    return NSMakeRange(0, 0);
+}
+
+/// Covers the empty cells of the column, as a cell cannot be higher than its row.
+- (void)drawAlbums:(NSRect)dirtyRect {
+    NSInteger index = _hasCovers ? [_table columnWithIdentifier:@"cover"] : -1;
+    NSRange rows = [_table rowsInRect:dirtyRect];
+    if (index < 0 || !rows.length) return;
+    NSRect column = [_table rectOfColumn:index];
+    for (NSValue *value in _albums) {
+        NSRange album = [value rangeValue];
+        if (NSMaxRange(album) <= rows.location) continue;
+        if (album.location >= NSMaxRange(rows)) break;
+        if (NSMaxRange(album) > [_sorted count]) break;
+        NSRect rect = NSUnionRect([_table rectOfRow:album.location], [_table rectOfRow:NSMaxRange(album) - 1]);
+        [[NSColor colorWithCalibratedWhite:0.82 alpha:1] set];
+        NSRectFill(NSMakeRect(NSMinX(dirtyRect), NSMaxY(rect) - 1, NSWidth(dirtyRect), 1));
+        rect.origin.x = NSMinX(column);
+        rect.size.width = NSWidth(column) - 1;
+        if (!NSIntersectsRect(rect, dirtyRect)) continue;
+        [self drawAlbum:_sorted[album.location] rows:album.length in:rect];
+    }
+}
+
+- (void)drawAlbum:(MZTrack *)track rows:(NSUInteger)rows in:(NSRect)rect {
+    [[NSColor controlBackgroundColor] set];
+    NSRectFill(NSMakeRect(NSMinX(rect), NSMinY(rect), NSWidth(rect), NSHeight(rect) - 1));
+    // Few songs only have space for a small cover, which then is next to the text.
+    CGFloat size = MIN(MZAlbumCover, NSHeight(rect) - 4), scale = [_table.window backingScaleFactor] ?: 1;
+    NSRect cover = NSMakeRect(NSMinX(rect) + 4 + MZAlbumCover - size, NSMinY(rect) + (rows > 4 ? 4 : 1), size, size);
+    __weak MZTrackTable *weakSelf = self;
+    NSImage *image = [[MZImages shared] imageForURL:[track imageURLForPixels:MZAlbumCover * scale] size:MZAlbumCover scale:scale
+                                         completion:^(NSImage *loaded) {
+        NSTableView *table = [weakSelf table];
+        [table setNeedsDisplayInRect:[table visibleRect]];
+    }];
+    [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
+    MZDrawCover(image, cover, track.isEpisode ? MZIconPodcast : MZIconNote);
+    CGFloat left = NSMinX(rect) + MZAlbumCover + 12, width = NSMaxX(rect) - left - 6;
+    if (width < 10) return;
+    NSString *artist = [track.album.artistNames length] ? track.album.artistNames : track.artistNames;
+    MZDrawText([track.album.name length] ? track.album.name : track.name, NSMakeRect(left, NSMinY(rect) + 1, width, 16),
+               [NSFont boldSystemFontOfSize:12], [NSColor controlTextColor], NSLeftTextAlignment);
+    if (rows < 2) return;
+    NSColor *gray = [NSColor colorWithCalibratedWhite:0.35 alpha:1];
+    MZDrawText(artist, NSMakeRect(left, NSMinY(rect) + 19, width, 16), [NSFont systemFontOfSize:12], gray, NSLeftTextAlignment);
+    if (rows > 2) {
+        MZDrawText(track.album.year ?: @"", NSMakeRect(left, NSMinY(rect) + 38, width, 15), [NSFont systemFontOfSize:11], gray, NSLeftTextAlignment);
+    }
 }
 
 #pragma mark Actions
+
+- (void)play { [self playRow:0]; }
 
 - (void)playRow:(NSInteger)row {
     if (row < 0 || row >= (NSInteger)[_sorted count] || [_sorted[row] isUnavailable]) {
@@ -293,6 +418,7 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
     if (row >= (NSInteger)[_sorted count]) return nil;
     MZTrack *track = _sorted[row];
     NSString *key = column.identifier;
+    if ([key isEqual:@"cover"]) return @"";
     if ([key isEqual:@"name"]) return track.name;
     if ([key isEqual:@"artist"]) return track.artistNames;
     if ([key isEqual:@"album"]) return track.album.name ?: @"";
@@ -318,7 +444,15 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
     else [cell setTextColor:isName ? [NSColor controlTextColor] : [NSColor colorWithCalibratedWhite:0.25 alpha:1]];
 }
 
-- (void)tableView:(NSTableView *)table sortDescriptorsDidChange:(NSArray *)oldDescriptors { self.tracks = _tracks; }
+- (void)tableView:(NSTableView *)table sortDescriptorsDidChange:(NSArray *)oldDescriptors {
+    self.tracks = _tracks;
+    if (self.onSort) self.onSort();
+}
+
+- (void)tableViewSelectionDidChange:(NSNotification *)notification {
+    MZTrack *track = [[self selection] firstObject];
+    if (track && self.onSelect) self.onSelect(track);
+}
 
 - (NSString *)tableView:(NSTableView *)table typeSelectStringForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     return [column.identifier isEqual:@"name"] ? [_sorted[row] name] : nil;

@@ -4,11 +4,17 @@
 /// The pasteboard type for dragging songs, an array of what `-[MZTrack JSON]` returns.
 extern NSString *const MZTracksPasteboardType;
 
+/// Text in the middle of the row, as text fields put it at the top.
+@interface MZTextCell : NSTextFieldCell
+@property (nonatomic) BOOL showsExplicit;
+@end
+
 /// A list of songs.  Uses cells instead of views, which stay fast with thousands of
 /// songs on old Macs.
 @interface MZTrackTable : NSObject
 /// `name` is where the widths of the columns are saved.  `columns` are some of
-/// "number", "name", "time", "artist", "album", "date".
+/// "number", "name", "time", "artist", "album", "date".  With "cover", songs of the same
+/// album are together, and share a cover at the side.
 - (instancetype)initWithName:(NSString *)name columns:(NSArray *)columns;
 @property (nonatomic, readonly) NSScrollView *view;
 @property (nonatomic, readonly) NSTableView *table;
@@ -22,6 +28,14 @@ extern NSString *const MZTracksPasteboardType;
 @property (nonatomic) BOOL showsAlbumNumbers;
 /// Called after scrolling to the end.
 @property (nonatomic, copy) dispatch_block_t onEnd;
+@property (nonatomic, readonly) MZTrack *selectedTrack;
+/// Called when another song is selected.
+@property (nonatomic, copy) void (^onSelect)(MZTrack *track);
+/// Called when the user sorts by something else.
+@property (nonatomic, copy) dispatch_block_t onSort;
+- (void)playSelection;
+/// Plays all from the top.
+- (void)play;
 - (void)appendTracks:(NSArray *)tracks;
 - (void)select:(MZTrack *)track;
 @end

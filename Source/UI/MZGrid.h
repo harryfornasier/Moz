@@ -10,6 +10,8 @@
 @property (nonatomic, copy) void (^onOpen)(MZItem *item);
 /// Called after scrolling to the end.
 @property (nonatomic, copy) dispatch_block_t onEnd;
+/// Marks one, and scrolls there.
+- (void)select:(MZItem *)item;
 /// The view that takes the keys.
 @property (nonatomic, readonly) NSView *content;
 @end

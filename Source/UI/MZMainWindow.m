@@ -50,7 +50,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     MZSidebar *_sidebar;
     MZContentView *_content;
     NSSplitView *_split;
-    NSSegmentedControl *_navigation, *_tabs;
+    NSSegmentedControl *_navigation, *_tabs, *_views;
     NSTextField *_title, *_status;
     MZRoundButton *_play;
     NSButton *_upNextButton;
@@ -82,12 +82,16 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
         window.title = @"Moz";
         window.delegate = self;
         window.releasedWhenClosed = NO;
-        window.minSize = NSMakeSize(780, 420);
+        window.minSize = NSMakeSize(880, 420);
         window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         [self makeContent];
         [self makeToolbar];
         [window center];
         window.frameAutosaveName = @"Main";
+        // Earlier versions could be smaller.
+        NSRect frame = window.frame;
+        frame.size.width = MAX(NSWidth(frame), window.minSize.width);
+        [window setFrame:frame display:NO];
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(playerDidChange) name:MZPlayerDidChangeNotification object:nil];
@@ -186,7 +190,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
 }
 
 - (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
-    return @[@"transport", @"volume", @"display", @"upnext", @"search"];
+    return @[@"transport", @"volume", @"display", @"views", @"upnext", @"search"];
 }
 
 - (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar { return [self toolbarDefaultItemIdentifiers:toolbar]; }
@@ -233,6 +237,24 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
         maximum = NSMakeSize(4000, 46);
         item.view = [[MZDisplay alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
         item.label = @"Now Playing";
+    } else if ([identifier isEqual:@"views"]) {
+        _views = [[NSSegmentedControl alloc] initWithFrame:NSZeroRect];
+        _views.segmentStyle = NSSegmentStyleTexturedSquare;
+        _views.segmentCount = 4;
+        NSArray *names = @[@"List", @"Album List", @"Grid", @"Cover Flow"];
+        for (NSInteger mode = MZViewList; mode <= MZViewCoverFlow; mode++) {
+            NSImage *image = MZViewModeImage(mode);
+            image.accessibilityDescription = names[mode];
+            [_views setImage:image forSegment:mode];
+            [_views setWidth:26 forSegment:mode];
+            [[_views cell] setToolTip:names[mode] forSegment:mode];
+        }
+        _views.target = self;
+        _views.action = @selector(selectView:);
+        [_views sizeToFit];
+        size = _views.frame.size;
+        item.view = _views;
+        item.label = @"View";
     } else if ([identifier isEqual:@"upnext"]) {
         _upNextButton = [[NSButton alloc] initWithFrame:NSZeroRect];
         _upNextButton.bezelStyle = NSTexturedRoundedBezelStyle;
@@ -371,6 +393,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     }
     if ([page.tabs count]) _tabs.selectedSegment = page.tab;
     [_tabs sizeToFit];
+    [page updateView];
     [page willShow];
     if (hadFocus) [page focus];
     [self pageDidChange:nil];
@@ -387,6 +410,8 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     _title.frame = NSMakeRect(left, 7, MAX(20, right - left - 10), 17);
     _title.autoresizingMask = NSViewWidthSizable;
     _status.stringValue = _page.status ?: @"";
+    for (NSInteger mode = MZViewList; mode <= MZViewCoverFlow; mode++) [_views setEnabled:[_page canShow:mode] forSegment:mode];
+    _views.selectedSegment = _page.viewMode;
     [_navigation setEnabled:_position > 0 forSegment:0];
     [_navigation setEnabled:_position + 1 < [_history count] forSegment:1];
 }
@@ -405,6 +430,22 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
 }
 
 - (void)selectTab:(id)sender { _page.tab = _tabs.selectedSegment; }
+- (void)selectView:(id)sender { _page.viewMode = _views.selectedSegment; }
+- (void)selectViewFromMenu:(NSMenuItem *)sender { _page.viewMode = sender.tag; }
+- (void)toggleBrowser:(id)sender { _page.showsBrowser = !_page.showsBrowser; }
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(selectViewFromMenu:)) {
+        item.state = _page.viewMode == item.tag ? NSOnState : NSOffState;
+        return [_page canShow:item.tag];
+    }
+    if (item.action == @selector(toggleBrowser:)) {
+        item.title = _page.showsBrowser && _page.canBrowse ? @"Hide Column Browser" : @"Show Column Browser";
+        return _page.canBrowse;
+    }
+    return YES;
+}
+
 - (void)navigate:(id)sender { [_navigation selectedSegment] == 0 ? [self goBack:sender] : [self goForward:sender]; }
 
 - (void)goBack:(id)sender {

@@ -76,6 +76,13 @@ static NSString *MZKey(unichar key) { return [NSString stringWithCharacters:&key
     MZItemIn(view, @"Artists", @selector(showArtists:), @"3", command);
     MZItemIn(view, @"Podcasts", @selector(showPodcasts:), @"4", command);
     [view addItem:[NSMenuItem separatorItem]];
+    NSArray *modes = @[@"as List", @"as Album List", @"as Grid", @"as Cover Flow"];
+    for (NSUInteger i = 0; i < [modes count]; i++) {
+        NSString *key = [NSString stringWithFormat:@"%lu", (unsigned long)i + 1];
+        MZItemIn(view, modes[i], @selector(selectViewFromMenu:), key, command | NSAlternateKeyMask).tag = i;
+    }
+    MZItemIn(view, @"Show Column Browser", @selector(toggleBrowser:), @"b", command);
+    [view addItem:[NSMenuItem separatorItem]];
     MZItemIn(view, @"Back", @selector(goBack:), @"[", command);
     MZItemIn(view, @"Forward", @selector(goForward:), @"]", command);
     MZItemIn(view, @"Reload", @selector(reloadPage:), @"r", command);

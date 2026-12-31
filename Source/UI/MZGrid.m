@@ -13,6 +13,7 @@ static const CGFloat MZPlaySize = 40;
 @property (nonatomic, weak) MZGrid *owner;
 @property (nonatomic, copy) NSArray *items;
 - (void)updateHeight;
+- (void)show:(NSInteger)index;
 @end
 
 @implementation MZGridContent {
@@ -222,12 +223,16 @@ static const CGFloat MZPlaySize = 40;
     if (index >= 0 && index < (NSInteger)[self.items count] && self.owner.onOpen) self.owner.onOpen(self.items[index]);
 }
 
+- (void)show:(NSInteger)index {
+    [self select:index];
+    [self scrollRectToVisible:NSInsetRect([self rectOf:index], 0, -MZSpacing)];
+}
+
 - (void)moveBy:(NSInteger)count {
     if (![self.items count]) return;
     NSInteger index = _selected < 0 ? 0 : _selected + count;
     if (index < 0 || index >= (NSInteger)[self.items count]) return;
-    [self select:index];
-    [self scrollRectToVisible:NSInsetRect([self rectOf:index], 0, -MZSpacing)];
+    [self show:index];
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -301,6 +306,11 @@ static const CGFloat MZPlaySize = 40;
 - (NSScrollView *)view { return _scroll; }
 - (NSView *)content { return _content; }
 - (NSArray *)items { return _content.items; }
+
+- (void)select:(MZItem *)item {
+    NSUInteger index = item ? [_content.items indexOfObject:item] : NSNotFound;
+    if (index != NSNotFound) [_content show:index];
+}
 
 - (void)setItems:(NSArray *)items {
     _content.items = items;

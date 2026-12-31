@@ -3,6 +3,8 @@
 #import "MZActions.h"
 #import "MZAppDelegate.h"
 #import "MZAuth.h"
+#import "MZCoverFlow.h"
+#import "MZPages.h"
 #import "MZLibrary.h"
 #import "MZMainWindow.h"
 #import "MZPlayer.h"
@@ -123,6 +125,105 @@ static void MZTestControls(NSWindow *window) {
     [NSApp sendAction:slider.action to:slider.target from:slider];
 }
 
+static void MZShowAs(MZMainWindow *main, MZViewMode mode) {
+    NSMenuItem *item = [NSMenuItem new];
+    item.tag = mode;
+    [main selectViewFromMenu:item];
+}
+
+static void MZClick(NSView *view, CGFloat x, NSInteger count) {
+    NSPoint point = [view convertPoint:NSMakePoint(x, NSMidY(view.bounds)) toView:nil];
+    [view mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:point modifierFlags:0 timestamp:0
+                                   windowNumber:view.window.windowNumber context:nil eventNumber:0 clickCount:count pressure:1]];
+}
+
+static void MZTestViews(MZMainWindow *main) {
+    NSWindow *window = main.window;
+    MZPlayer *player = [MZPlayer shared];
+    NSArray *tracks = [[MZLibrary shared] itemsOf:MZLibraryTracks];
+    NSView *page = [[window.contentView subviews][0] subviews][1];
+    [main showSongs:nil];
+
+    [main toggleBrowser:nil];
+    MZPause(0.2);
+    NSTableView *artists = MZFind(page, [NSTableView class]), *songs = nil;
+    [window makeFirstResponder:artists];
+    [artists selectRowIndexes:[NSIndexSet indexSetWithIndex:2] byExtendingSelection:NO];
+    MZExpect([window firstResponder] == artists, @"stays in the column browser");
+    NSString *artist = [artists.dataSource tableView:artists objectValueForTableColumn:artists.tableColumns[0] row:2];
+    NSUInteger count = 0;
+    for (MZTrack *track in tracks) count += [track.artistNames isEqual:artist];
+    NSMutableArray *views = [NSMutableArray arrayWithObject:page];
+    for (NSUInteger i = 0; i < [views count]; i++) {
+        [views addObjectsFromArray:[views[i] subviews]];
+        if ([views[i] isKindOfClass:[NSTableView class]] && [views[i] tableColumnWithIdentifier:@"time"]) songs = views[i];
+    }
+    MZExpect(count > 0 && count < [tracks count] && [songs numberOfRows] == (NSInteger)count, @"narrows the songs down to an artist");
+    MZPicture(@"19-browser", window);
+    [artists selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    MZExpect([songs numberOfRows] == (NSInteger)[tracks count], @"shows all songs again");
+    [main toggleBrowser:nil];
+
+    MZShowAs(main, MZViewAlbumList);
+    MZPicture(@"20-album-list", window);
+    songs = MZFind(page, [NSTableView class]);
+    NSRect cover = [songs frameOfCellAtColumn:[songs columnWithIdentifier:@"cover"] row:0];
+    NSPoint point = [songs convertPoint:NSMakePoint(NSMidX(cover), NSMidY(cover)) toView:nil];
+    [songs mouseDown:[NSEvent mouseEventWithType:NSLeftMouseDown location:point modifierFlags:0 timestamp:0 windowNumber:window.windowNumber
+                                         context:nil eventNumber:0 clickCount:1 pressure:1]];
+    MZExpect([songs numberOfSelectedRows] > 1, @"selects the songs of an album with its cover");
+
+    MZShowAs(main, MZViewGrid);
+    MZPicture(@"21-songs-grid", window);
+
+    MZShowAs(main, MZViewCoverFlow);
+    MZPicture(@"22-cover-flow", window);
+    NSView *flow = MZFind(page, NSClassFromString(@"MZFlowView"));
+    songs = MZFind(page, [NSTableView class]);
+    MZExpect(flow && songs, @"shows covers above the songs");
+    CGFloat (^position)(void) = ^{ return (CGFloat)[[flow valueForKey:@"position"] doubleValue]; };
+    CGFloat before = position();
+    [window makeFirstResponder:flow];
+    [flow doCommandBySelector:@selector(moveRight:)];
+    [flow doCommandBySelector:@selector(moveRight:)];
+    MZExpect(MZWait(5, ^{ return (BOOL)(position() == before + 2); }), @"moves with the keys");
+    MZItem *item = [flow valueForKey:@"items"][(NSUInteger)position()];
+    NSInteger row = [songs selectedRow];
+    NSString *album = row < 0 ? nil : [songs.dataSource tableView:songs objectValueForTableColumn:[songs tableColumnWithIdentifier:@"album"] row:row];
+    MZExpect([album isEqual:item.name], @"selects a song of the cover");
+    MZPicture(@"23-cover-flow-middle", window);
+    MZClick(flow, NSWidth(flow.bounds) - 20, 1);
+    MZExpect(MZWait(5, ^{ return (BOOL)(position() > before + 2 && position() == round(position())); }), @"moves to a cover with a click");
+    [songs selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    MZExpect(MZWait(5, ^{ return (BOOL)(position() == 0); }), @"follows the song that is selected");
+    MZClick(flow, NSMidX(flow.bounds), 2);
+    MZExpect(MZWait(10, ^{ return (BOOL)([player.track isEqual:tracks[0]] && player.state == MZPlaybackPlaying); }), @"plays with a double-click");
+    MZShowAs(main, MZViewList);
+
+    [main showAlbums:nil];
+    MZShowAs(main, MZViewCoverFlow);
+    MZPicture(@"24-albums-cover-flow", window);
+    MZShowAs(main, MZViewAlbumList);
+    MZExpect(MZFind(page, NSClassFromString(@"MZFlowView")) != nil, @"does not show albums as a list of songs");
+    MZShowAs(main, MZViewList);
+    MZPicture(@"25-albums-list", window);
+    [main showSongs:nil];
+    [main goBack:nil];
+    MZExpect([MZFind(page, [NSTableView class]) numberOfRows] == (NSInteger)[[[MZLibrary shared] itemsOf:MZLibraryAlbums] count], @"remembers the view");
+    MZShowAs(main, MZViewGrid);
+
+    // Another playlist changes the view of this one, as they share it.
+    [main openItem:[[MZLibrary shared] itemsOf:MZLibraryPlaylists][0] selecting:nil];
+    MZPause(0.5);
+    [main openItem:[[MZLibrary shared] itemsOf:MZLibraryPlaylists][1] selecting:nil];
+    MZPause(0.5);
+    MZShowAs(main, MZViewCoverFlow);
+    [main goBack:nil];
+    MZExpect(MZFind(page, NSClassFromString(@"MZFlowView")) != nil, @"shows all playlists in the same way");
+    MZShowAs(main, MZViewList);
+    [main showSongs:nil];
+}
+
 static void MZTour(void) {
     MZMainWindow *main = [MZMainWindow shared];
     NSWindow *window = main.window;
@@ -164,6 +265,7 @@ static void MZTour(void) {
     MZExpect(player.state == MZPlaybackLoading, @"loads");
     MZDrawPicture(@"18-loading", MZToolbarView(window, @"display"));
 
+    MZTestViews(main);
     [main showAlbums:nil];
     MZPicture(@"05-albums", window);
     [library refresh:MZLibraryShows];

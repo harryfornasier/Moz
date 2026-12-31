@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import "MZIcons.h"
 #import "MZLibrary.h"
 
 @class MZPage;
@@ -16,9 +17,18 @@ extern NSString *const MZPageDidChangeNotification;
 /// Titles of the tabs, or nil.
 @property (nonatomic, readonly) NSArray *tabs;
 @property (nonatomic) NSInteger tab;
+/// How the page shows what is in it.  Saved for every kind of page.
+@property (nonatomic) MZViewMode viewMode;
+- (BOOL)canShow:(MZViewMode)mode;
+/// The columns above songs.  Saved, and the same for all pages.
+@property (nonatomic) BOOL showsBrowser;
+/// Not everything can be narrowed down.
+@property (nonatomic, readonly) BOOL canBrowse;
 /// Marks a track once it is there.
 - (void)select:(MZTrack *)track;
 - (void)focus;
+/// The view can have changed on another page of the same kind.
+- (void)updateView;
 /// Called whenever the page comes to the front.
 - (void)willShow;
 - (void)reload;

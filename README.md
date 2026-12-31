@@ -7,6 +7,7 @@ A native Spotify client for OS X 10.9 Mavericks, written in Objective-C and AppK
 *This picture is from a newer Mac, as the tests run on one, and shows made-up music. On Mavericks, the controls look like Mavericks.*
 
 - Your songs, albums, artists, podcasts and playlists, which show up at once as they are kept on disk
+- Views as in iTunes: list, album list, grid and Cover Flow, and a column browser for artists and albums
 - Search, recently played, your favorites, and pages for artists, albums and podcasts
 - Gapless playback, Up Next, shuffle and repeat, and equal volume for all songs
 - Make, rename and delete playlists, and drag songs onto them
@@ -50,6 +51,9 @@ Music can play about half a minute after you open Moz. Every version of Soloist 
 | ⌥⌘U | Up Next |
 | ⌘F | Search; a pasted link to Spotify opens |
 | ⌘1 to ⌘4 | Songs, Albums, Artists, Podcasts |
+| ⌥⌘1 to ⌥⌘4 | As list, album list, grid, Cover Flow |
+| ⌘B | Column browser |
+| ← and → in Cover Flow | Previous and next cover; Return plays or opens it |
 | ⌘[ and ⌘] | Back and forward |
 
 ## If something does not work

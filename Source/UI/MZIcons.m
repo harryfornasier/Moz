@@ -195,6 +195,26 @@ NSImage *MZIconImage(MZIcon icon, CGFloat size) {
     return image;
 }
 
+NSImage *MZViewModeImage(MZViewMode mode) {
+    // Only whole points, so they are sharp on every display.
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(15, 9) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [[NSColor blackColor] set];
+        if (mode == MZViewCoverFlow) {
+            NSRect bars[] = {{{0, 0}, {1, 9}}, {{2, 1}, {1, 7}}, {{4, 1}, {7, 7}}, {{12, 1}, {1, 7}}, {{14, 0}, {1, 9}}};
+            NSRectFillList(bars, 5);
+        } else if (mode == MZViewGrid) {
+            for (int i = 0; i < 6; i++) NSRectFill(NSMakeRect(2 + 4 * (i % 3), 1 + 4 * (i / 3), 3, 3));
+        } else {
+            CGFloat left = mode == MZViewAlbumList ? 5 : 1;
+            for (int i = 0; i < 4; i++) NSRectFill(NSMakeRect(left, 1 + 2 * i, 14 - left, 1));
+            if (mode == MZViewAlbumList) for (int i = 0; i < 2; i++) NSRectFill(NSMakeRect(1, 1 + 4 * i, 3, 3));
+        }
+        return YES;
+    }];
+    [image setTemplate:YES];
+    return image;
+}
+
 void MZDrawIcon(MZIcon icon, NSRect rect, NSColor *color) {
     // Tinting needs a layer of its own, as the icon is black.
     CGContextRef context = [[NSGraphicsContext currentContext] graphicsPort];

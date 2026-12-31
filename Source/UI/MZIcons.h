@@ -26,6 +26,17 @@ typedef NS_ENUM(NSInteger, MZIcon) {
 
 /// `size` is the width and height in points.
 NSImage *MZIconImage(MZIcon icon, CGFloat size);
+
+/// How a page shows what is in it.
+typedef NS_ENUM(NSInteger, MZViewMode) {
+    MZViewList,
+    /// Songs with the cover of their album at the side.
+    MZViewAlbumList,
+    MZViewGrid,
+    MZViewCoverFlow,
+};
+/// For the buttons that choose a view.
+NSImage *MZViewModeImage(MZViewMode mode);
 /// Fills the icon with `color` in a square rectangle, no matter if the view is flipped.
 void MZDrawIcon(MZIcon icon, NSRect rect, NSColor *color);
 /// What is shown in place of covers that are missing.

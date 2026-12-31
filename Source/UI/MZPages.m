@@ -1,10 +1,14 @@
 #import "MZPages.h"
 #import "MZActions.h"
 #import "MZAuth.h"
+#import "MZBrowser.h"
 #import "MZControls.h"
+#import "MZCoverFlow.h"
 #import "MZGrid.h"
+#import "MZItemTable.h"
 #import "MZImages.h"
 #import "MZMainWindow.h"
+#import "MZPanes.h"
 #import "MZPlayer.h"
 #import "MZTrackTable.h"
 #import "MZUtil.h"
@@ -233,15 +237,28 @@ static const CGFloat MZHeaderHeight = 144;
 @interface MZPage ()
 @property (nonatomic, copy) NSString *identifier;
 @property (nonatomic, copy) NSArray *tabs;
+/// What the page has, of which one is nil.
+@property (nonatomic, readonly, copy) NSArray *tracks, *items;
+@property (nonatomic) BOOL showsItems;
 /// What is loading for the page right now.
 @property (nonatomic) MZTask *task;
 @end
 
+static NSString *const MZBrowserKey = @"browser";
+
 @implementation MZPage {
     MZPageView *_pageView;
-    MZTrackTable *_trackTable;
+    /// Songs as a list, and with covers.
+    MZTrackTable *_trackTable, *_albumTable;
+    MZItemTable *_itemTable;
     MZGrid *_grid;
+    MZCoverFlow *_flow;
+    MZBrowser *_browser;
+    MZPanes *_flowPanes, *_browserPanes;
     MZHeader *_header;
+    /// The view that `updateContent` has made, as another page of the same kind can change it.
+    MZViewMode _madeMode;
+    BOOL _madeBrowser;
     MZTrack *_wanted;
     NSString *_singular, *_plural;
 }
@@ -277,16 +294,49 @@ static const CGFloat MZHeaderHeight = 144;
 
 - (NSArray *)trackColumns { return @[@"name", @"time", @"artist", @"album"]; }
 
+- (MZTrackTable *)tableWithColumns:(NSArray *)columns {
+    NSString *name = [NSString stringWithFormat:@"%@-%@", NSStringFromClass([self class]), [columns componentsJoinedByString:@"-"]];
+    MZTrackTable *table = [[MZTrackTable alloc] initWithName:name columns:columns];
+    table.context = self.identifier;
+    return table;
+}
+
 - (MZTrackTable *)trackTable {
     if (!_trackTable) {
         [self view];
-        NSString *kind = NSStringFromClass([self class]);
-        NSArray *columns = [self trackColumns];
-        _trackTable = [[MZTrackTable alloc] initWithName:[NSString stringWithFormat:@"%@-%@", kind, [columns componentsJoinedByString:@"-"]]
-                                                 columns:columns];
-        _trackTable.context = self.identifier;
+        _trackTable = [self tableWithColumns:[self trackColumns]];
+        __weak MZPage *weakSelf = self;
+        _trackTable.onSelect = ^(MZTrack *track) { [weakSelf followSelection:track.album]; };
+        _trackTable.onSort = ^{ [weakSelf updateFlow]; };
     }
     return _trackTable;
+}
+
+- (MZTrackTable *)albumTable {
+    if (!_albumTable) {
+        [self view];
+        NSMutableArray *columns = [NSMutableArray arrayWithObjects:@"cover", @"number", @"name", @"time", @"artist", nil];
+        if ([[self trackColumns] containsObject:@"date"]) [columns addObject:@"date"];
+        _albumTable = [self tableWithColumns:columns];
+        _albumTable.showsAlbumNumbers = YES;
+    }
+    _albumTable.context = self.trackTable.context;
+    _albumTable.playlist = self.trackTable.playlist;
+    _albumTable.onEnd = self.trackTable.onEnd;
+    return _albumTable;
+}
+
+- (MZItemTable *)itemTable {
+    if (!_itemTable) {
+        [self view];
+        _itemTable = [MZItemTable new];
+        __weak MZPage *weakSelf = self;
+        _itemTable.onOpen = ^(MZItem *item) { [[MZMainWindow shared] openItem:item selecting:nil]; };
+        _itemTable.onSelect = ^(MZItem *item) { [weakSelf followSelection:item]; };
+        _itemTable.onSort = ^{ [weakSelf updateFlow]; };
+    }
+    _itemTable.onEnd = self.grid.onEnd;
+    return _itemTable;
 }
 
 - (MZGrid *)grid {
@@ -298,6 +348,31 @@ static const CGFloat MZHeaderHeight = 144;
     return _grid;
 }
 
+- (MZCoverFlow *)flow {
+    if (!_flow) {
+        [self view];
+        _flow = [MZCoverFlow new];
+        __weak MZPage *weakSelf = self;
+        _flow.onSelect = ^(MZItem *item) { [weakSelf selectBelowFlow:item]; };
+        _flow.onOpen = ^(MZItem *item) { [weakSelf openFromFlow:item]; };
+    }
+    _flow.onEnd = self.grid.onEnd;
+    return _flow;
+}
+
+- (MZBrowser *)browser {
+    if (!_browser) {
+        _browser = [MZBrowser new];
+        __weak MZPage *weakSelf = self;
+        _browser.onChange = ^{
+            [weakSelf updateContent];
+            [weakSelf changed];
+        };
+        _browser.onPlay = ^{ [[weakSelf shownTable] play]; };
+    }
+    return _browser;
+}
+
 - (MZHeader *)header {
     if (!_header) {
         [self view];
@@ -307,42 +382,205 @@ static const CGFloat MZHeaderHeight = 144;
     return _header;
 }
 
+#pragma mark Views
+
+/// The name that the view is saved by.
+- (NSString *)viewKey {
+    BOOL isList = [self.identifier hasPrefix:@"library:"] || [self.identifier hasPrefix:@"history:"];
+    return [NSString stringWithFormat:@"view-%@-%@", isList ? self.identifier : NSStringFromClass([self class]), _showsItems ? @"covers" : @"songs"];
+}
+
+/// Songs of one album do not need any other view than a list.
+- (BOOL)hasManyAlbums { return YES; }
+
+- (BOOL)canShow:(MZViewMode)mode {
+    if (_showsItems) return mode != MZViewAlbumList;
+    return mode == MZViewList || [self hasManyAlbums];
+}
+
+- (MZViewMode)viewMode {
+    NSNumber *saved = [[NSUserDefaults standardUserDefaults] objectForKey:[self viewKey]];
+    if ([saved isKindOfClass:[NSNumber class]] && [saved integerValue] >= MZViewList && [saved integerValue] <= MZViewCoverFlow
+        && [self canShow:[saved integerValue]]) return [saved integerValue];
+    return _showsItems ? MZViewGrid : MZViewList;
+}
+
+- (void)setViewMode:(MZViewMode)mode {
+    if (![self canShow:mode] || mode == self.viewMode) return;
+    [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:[self viewKey]];
+    [self updateContent];
+    [self changed];
+}
+
+- (BOOL)canBrowse { return !_showsItems && [self hasManyAlbums] && (self.viewMode == MZViewList || self.viewMode == MZViewAlbumList); }
+- (BOOL)showsBrowser { return [[NSUserDefaults standardUserDefaults] boolForKey:MZBrowserKey]; }
+
+- (void)setShowsBrowser:(BOOL)showsBrowser {
+    [[NSUserDefaults standardUserDefaults] setBool:showsBrowser forKey:MZBrowserKey];
+    [self updateContent];
+    [self changed];
+}
+
+/// The browser if it narrows down the songs right now.
+- (MZBrowser *)usedBrowser { return [self canBrowse] && self.showsBrowser ? self.browser : nil; }
+
+- (MZTrackTable *)shownTable { return self.viewMode == MZViewAlbumList ? _albumTable : _trackTable; }
+
+/// The albums of the songs, in the order of the list.
+- (NSArray *)albumsOfTracks {
+    NSMutableOrderedSet *albums = [NSMutableOrderedSet orderedSet];
+    for (MZTrack *track in self.trackTable.sortedTracks) if (track.album.uri) [albums addObject:track.album];
+    return [albums array];
+}
+
+/// Puts the songs or covers into the view that is chosen.
+- (void)updateContent {
+    if (!_tracks && !_items) return;
+    [self view];
+    NSResponder *responder = [self.view.window firstResponder];
+    BOOL hadFocus = _pageView.content && [responder isKindOfClass:[NSView class]] && [(NSView *)responder isDescendantOf:_pageView.content];
+    MZViewMode mode = self.viewMode;
+    _madeMode = mode;
+    _madeBrowser = [self usedBrowser] != nil;
+    if (_showsItems) {
+        if (mode == MZViewGrid) {
+            self.grid.items = _items;
+            _pageView.content = self.grid.view;
+        } else {
+            self.itemTable.items = _items;
+            [self showTable:self.itemTable.view withFlow:mode == MZViewCoverFlow];
+        }
+    } else {
+        // The grid and the covers follow the order of the list.
+        MZBrowser *browser = [self usedBrowser];
+        browser.tracks = _tracks;
+        NSArray *tracks = browser ? browser.visibleTracks : _tracks;
+        MZTrackTable *table = mode == MZViewAlbumList ? [self albumTable] : self.trackTable;
+        table.tracks = tracks;
+        if (mode == MZViewGrid) {
+            self.grid.items = [self albumsOfTracks];
+            _pageView.content = self.grid.view;
+        } else if (browser) {
+            if (!_browserPanes) _browserPanes = [[MZPanes alloc] initWithName:@"browser" height:160];
+            _pageView.content = _browserPanes;
+            [_browserPanes showTop:browser.view bottom:table.view];
+        } else {
+            [self showTable:table.view withFlow:mode == MZViewCoverFlow];
+        }
+    }
+    // The view with the focus may be gone.
+    responder = [self.view.window firstResponder];
+    BOOL hasFocus = [responder isKindOfClass:[NSView class]] && [(NSView *)responder isDescendantOf:_pageView.content];
+    if (hadFocus && !hasFocus) [self focus];
+}
+
+- (void)updateView { if (_madeMode != self.viewMode || _madeBrowser != ([self usedBrowser] != nil)) [self updateContent]; }
+
+/// Whether some of the songs are left out.
+- (BOOL)isNarrowed { return [self usedBrowser] && [_browser.visibleTracks count] != [_tracks count]; }
+
+- (void)showTable:(NSView *)table withFlow:(BOOL)withFlow {
+    NSArray *covers = !withFlow ? nil : _showsItems ? _itemTable.sortedItems : [self albumsOfTracks];
+    // Without covers, a message may have to go there.
+    if (![covers count]) {
+        _pageView.content = table;
+        return;
+    }
+    MZCoverFlow *flow = [self flow];
+    if (!_flowPanes) _flowPanes = [[MZPanes alloc] initWithName:@"flow" height:330];
+    BOOL isNew = _pageView.content != _flowPanes;
+    _pageView.content = _flowPanes;
+    [_flowPanes showTop:flow.view bottom:table];
+    flow.items = covers;
+    if (!isNew) return;
+    MZTrack *playing = [MZPlayer shared].track;
+    MZItem *selected = _showsItems ? _itemTable.selectedItem : [_trackTable.selectedTrack album];
+    if (selected) [flow jumpTo:selected];
+    else if (!_showsItems && [_tracks containsObject:playing]) [flow jumpTo:playing.album];
+}
+
+- (BOOL)showsFlow { return _flowPanes && _pageView.content == _flowPanes; }
+
+- (void)updateFlow {
+    if ([self showsFlow]) _flow.items = _showsItems ? _itemTable.sortedItems : [self albumsOfTracks];
+}
+
+- (void)followSelection:(MZItem *)item { if ([self showsFlow]) _flow.selectedItem = item; }
+
+- (MZTrack *)firstTrackOf:(MZItem *)album {
+    for (MZTrack *track in _trackTable.sortedTracks) if ([track.album isEqual:album]) return track;
+    return nil;
+}
+
+- (void)selectBelowFlow:(MZItem *)item {
+    if (_showsItems) [_itemTable select:item];
+    else if (![_trackTable.selectedTrack.album isEqual:item]) [_trackTable select:[self firstTrackOf:item]];
+}
+
+- (void)openFromFlow:(MZItem *)item {
+    if (_showsItems) {
+        [[MZMainWindow shared] openItem:item selecting:nil];
+        return;
+    }
+    [_trackTable select:[self firstTrackOf:item]];
+    [_trackTable playSelection];
+}
+
+#pragma mark Contents
+
 - (void)showTracks:(NSArray *)tracks {
-    [self showContent:self.trackTable.view];
-    self.trackTable.tracks = tracks;
-    [self tracksDidChange];
+    _tracks = [tracks copy] ?: @[];
+    _items = nil;
+    _showsItems = NO;
+    [self view];
+    _pageView.message = nil;
+    [self updateContent];
+    [self showWanted];
+    [self changed];
 }
 
 - (void)appendTracks:(NSArray *)tracks {
-    [self showContent:self.trackTable.view];
-    [self.trackTable appendTracks:tracks];
-    [self tracksDidChange];
-}
-
-- (void)tracksDidChange {
-    if (_wanted && [self.trackTable.sortedTracks containsObject:_wanted]) {
-        [self.trackTable select:_wanted];
-        _wanted = nil;
+    BOOL isPlain = _pageView.content && _pageView.content == _trackTable.view && [_trackTable.tracks count] == [_tracks count];
+    if (!isPlain) {
+        [self showTracks:[_tracks ?: @[] arrayByAddingObjectsFromArray:tracks]];
+        return;
     }
+    // Much less work for long playlists, which come in many parts.
+    _pageView.message = nil;
+    _tracks = [_tracks arrayByAddingObjectsFromArray:tracks];
+    [_trackTable appendTracks:tracks];
+    [self showWanted];
     [self changed];
 }
 
 - (void)showItems:(NSArray *)items singular:(NSString *)singular plural:(NSString *)plural {
     _singular = singular;
     _plural = plural;
-    [self showContent:self.grid.view];
-    self.grid.items = items;
+    _items = [items copy] ?: @[];
+    _tracks = nil;
+    _showsItems = YES;
+    [self view];
+    _pageView.message = nil;
+    [self updateContent];
     [self changed];
 }
 
-- (void)showContent:(NSView *)content {
-    [self view];
-    _pageView.message = nil;
-    if (_pageView.content == content) return;
-    BOOL hadFocus = _pageView.content && [(NSView *)[self.view.window firstResponder] isKindOfClass:[NSView class]]
-        && [(NSView *)[self.view.window firstResponder] isDescendantOf:_pageView.content];
-    _pageView.content = content;
-    if (hadFocus) [self focus];
+- (void)clear {
+    if (_showsItems) [self showItems:@[] singular:_singular plural:_plural];
+    else [self showTracks:@[]];
+}
+
+/// Marks the song that the page was opened for, once it is there.
+- (void)showWanted {
+    if (!_wanted || _showsItems || ![_tracks containsObject:_wanted]) return;
+    MZBrowser *browser = [self usedBrowser];
+    if (browser && ![browser.visibleTracks containsObject:_wanted]) {
+        [browser clear];
+        [self updateContent];
+    }
+    if (self.viewMode == MZViewGrid) [_grid select:_wanted.album];
+    else [[self shownTable] select:_wanted];
+    _wanted = nil;
 }
 
 - (void)showMessage:(NSString *)text { [self showMessage:text button:nil action:nil]; }
@@ -374,35 +612,29 @@ static const CGFloat MZHeaderHeight = 144;
     }
 }
 
-- (BOOL)hasContent {
-    if (_pageView.content && _pageView.content == _trackTable.view) return [_trackTable.tracks count] > 0;
-    return _pageView.content && [_grid.items count] > 0;
-}
+- (BOOL)hasContent { return _pageView.content && [_showsItems ? _items : _tracks count] > 0; }
 
 - (NSString *)status {
-    if (!_pageView.content || ![self hasContent]) return @"";
-    if (_pageView.content == _trackTable.view) {
-        NSTimeInterval seconds = 0;
-        BOOL areEpisodes = YES;
-        for (MZTrack *track in _trackTable.tracks) {
-            seconds += track.duration;
-            areEpisodes = areEpisodes && track.isEpisode;
-        }
-        return MZFormatSummary([_trackTable.tracks count], areEpisodes ? @"episode" : @"song", areEpisodes ? @"episodes" : @"songs", seconds);
+    if (![self hasContent]) return @"";
+    if (_showsItems) return MZFormatSummary([_items count], _singular, _plural, 0);
+    NSArray *tracks = [self usedBrowser] ? _browser.visibleTracks : _tracks;
+    NSTimeInterval seconds = 0;
+    BOOL areEpisodes = YES;
+    for (MZTrack *track in tracks) {
+        seconds += track.duration;
+        areEpisodes = areEpisodes && track.isEpisode;
     }
-    return MZFormatSummary([_grid.items count], _singular, _plural, 0);
+    return MZFormatSummary([tracks count], areEpisodes ? @"episode" : @"song", areEpisodes ? @"episodes" : @"songs", seconds);
 }
 
 - (void)select:(MZTrack *)track {
     _wanted = track;
-    if (track && [_trackTable.sortedTracks containsObject:track]) {
-        [_trackTable select:track];
-        _wanted = nil;
-    }
+    [self showWanted];
 }
 
 - (void)focus {
-    NSView *view = _pageView.content == _trackTable.view ? _trackTable.table : _grid.content;
+    NSView *view = [self showsFlow] ? _flow.content : self.viewMode == MZViewGrid ? _grid.content
+        : _showsItems ? _itemTable.table : [self shownTable].table;
     if (view) [self.view.window makeFirstResponder:view];
 }
 
@@ -419,6 +651,7 @@ static const CGFloat MZHeaderHeight = 144;
         _list = list;
         self.identifier = [@"library:" stringByAppendingString:@[@"tracks", @"albums", @"artists", @"shows", @"playlists"][list]];
         self.title = @[@"Songs", @"Albums", @"Artists", @"Podcasts", @"Playlists"][list];
+        self.showsItems = list != MZLibraryTracks;
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(libraryDidChange:)
                                                      name:MZLibraryDidChangeNotification object:nil];
     }
@@ -445,12 +678,12 @@ static const CGFloat MZHeaderHeight = 144;
     if ([items count]) {
         if (_list == MZLibraryTracks) {
             // Also called when nothing has changed, and reloading would be a waste.
-            if (self.trackTable.tracks != items || !self.trackTable.view.superview) [self showTracks:items];
+            if (self.tracks != items) [self showTracks:items];
         } else {
             NSArray *names = @[@[@"song", @"songs"], @[@"album", @"albums"], @[@"artist", @"artists"], @[@"podcast", @"podcasts"],
                                @[@"playlist", @"playlists"]][_list];
             if (_list == MZLibraryArtists) items = [self byName:items];
-            if (![self.grid.items isEqual:items] || !self.grid.view.superview) [self showItems:items singular:names[0] plural:names[1]];
+            if (![self.items isEqual:items]) [self showItems:items singular:names[0] plural:names[1]];
         }
     } else if (error) {
         [self showTracks:@[]];
@@ -549,6 +782,8 @@ static const CGFloat MZHeaderHeight = 144;
     [self updateHeader];
 }
 
+- (BOOL)hasManyAlbums { return [_item isKindOfClass:[MZPlaylist class]]; }
+
 - (void)updateHeader {
     MZHeader *header = self.header;
     self.title = _item.name;
@@ -631,7 +866,7 @@ static const CGFloat MZHeaderHeight = 144;
         }
         BOOL isFirst = [all count] == 0;
         [all addObjectsFromArray:tracks];
-        if (!isFirst) [[MZPlayer shared] extend:tracks context:page.identifier];
+        if (!isFirst && ![page isNarrowed]) [[MZPlayer shared] extend:tracks context:page.identifier];
         if (isLast) {
             page.task = nil;
             page->_isLoaded = YES;
@@ -672,6 +907,7 @@ static const CGFloat MZHeaderHeight = 144;
         self.identifier = artist.uri;
         self.title = artist.name;
         self.tabs = @[@"Albums", @"Singles", @"Appears On", @"Songs"];
+        self.showsItems = YES;
     }
     return self;
 }
@@ -810,11 +1046,6 @@ static const CGFloat MZHeaderHeight = 144;
         page->_offsets[@(tab)] = @(offset + 10);
         [page showResults];
     }];
-}
-
-- (void)clear {
-    self.trackTable.tracks = @[];
-    self.grid.items = @[];
 }
 
 - (void)showResults {
