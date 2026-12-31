@@ -18,9 +18,6 @@ tiffutil -cathidpicheck Resources/Installer/background.png Resources/Installer/b
 hdiutil create -quiet -srcfolder "$WORK/content" -volname Moz -fs HFS+ -size 160m -format UDRW "$WORK/moz.dmg"
 hdiutil attach -quiet -noautoopen "$WORK/moz.dmg"
 touch "$WORK/open"
-# hdiutil leaves this out.
-cp Resources/Moz.icns $VOLUME/.VolumeIcon.icns
-SetFile -a C $VOLUME
 
 # Finder saves how the window looks.  Files that other tools make for it have no background
 # in macOS 15.  The window is near the bottom of the screen, to fit on small ones.
@@ -52,6 +49,10 @@ end timeout
 SCRIPT
 for _ in $(seq 20); do [ ! -s $VOLUME/.DS_Store ] || break; sleep 0.5; done
 [ -s $VOLUME/.DS_Store ] || { echo "Finder has not saved the window." >&2; exit 1; }
+# Finder removes this if it is there earlier.
+cp Resources/Moz.icns $VOLUME/.VolumeIcon.icns
+SetFile -c icnC $VOLUME/.VolumeIcon.icns
+SetFile -a C $VOLUME
 sync
 sleep 1
 rm -rf $VOLUME/.Trashes $VOLUME/.fseventsd
