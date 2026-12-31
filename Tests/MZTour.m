@@ -3,6 +3,7 @@
 #import "MZActions.h"
 #import "MZAppDelegate.h"
 #import "MZAuth.h"
+#import "MZControls.h"
 #import "MZCoverFlow.h"
 #import "MZPages.h"
 #import "MZLibrary.h"
@@ -303,6 +304,62 @@ static void MZTestViews(MZMainWindow *main) {
     [main showSongs:nil];
 }
 
+/// The one for `action` in the bar at the bottom.
+static MZGlyphButton *MZBottomButton(NSWindow *window, SEL action) {
+    for (NSView *view in [window.contentView subviews]) {
+        if ([view isKindOfClass:[MZGlyphButton class]] && [(MZGlyphButton *)view action] == action) return (MZGlyphButton *)view;
+    }
+    return nil;
+}
+
+static void MZTestBottomButtons(NSWindow *window) {
+    MZPlayer *player = [MZPlayer shared];
+    MZGlyphButton *artwork = MZBottomButton(window, @selector(toggleNowPlaying:));
+    MZExpect(artwork.icon == MZIconArtworkDown, @"points down while the cover is shown");
+    [artwork performClick:nil];
+    MZExpect(artwork.icon == MZIconArtworkUp, @"points up while the cover is hidden");
+    MZPause(0.5);
+    [artwork performClick:nil];
+    MZExpect(artwork.icon == MZIconArtworkDown, @"points down again");
+    MZGlyphButton *shuffle = MZBottomButton(window, @selector(toggleShuffle:)), *repeat = MZBottomButton(window, @selector(nextRepeat:));
+    [shuffle performClick:nil];
+    [repeat performClick:nil];
+    MZExpect(player.shuffle && shuffle.isOn, @"shuffles");
+    MZExpect(player.repeat == MZRepeatAll && repeat.isOn && repeat.icon == MZIconRepeat, @"repeats all");
+    [repeat performClick:nil];
+    MZExpect(player.repeat == MZRepeatOne && repeat.isOn && repeat.icon == MZIconRepeatOne, @"repeats one song");
+    MZPicture(@"34-shuffle-repeat", window);
+    [shuffle performClick:nil];
+    [repeat performClick:nil];
+    MZExpect(!player.shuffle && !shuffle.isOn && player.repeat == MZRepeatOff && !repeat.isOn, @"turns both off");
+}
+
+/// The first ten, and more with the button below.
+static void MZTestSongsOfArtist(NSWindow *window) {
+    NSView *page = [[window.contentView subviews][0] subviews][1];
+    NSSegmentedControl *tabs = nil;
+    for (NSView *view in [MZFind(page, [NSSegmentedControl class]) superview].subviews) {
+        if ([view isKindOfClass:[NSSegmentedControl class]] && [(NSSegmentedControl *)view segmentCount] == 4) tabs = (NSSegmentedControl *)view;
+    }
+    tabs.selectedSegment = 3;
+    [NSApp sendAction:tabs.action to:tabs.target from:tabs];
+    MZExpect(MZWait(5, ^{ return (BOOL)([MZFind(page, [NSTableView class]) numberOfRows] == 10); }), @"shows ten songs of an artist");
+    MZPicture(@"35-artist-songs", window);
+    NSButton *more = MZFind(MZFind(page, NSClassFromString(@"MZFooter")), [NSButton class]);
+    MZExpect(more.isEnabled, @"offers more songs");
+    [more performClick:nil];
+    NSTableView *table = MZFind(page, [NSTableView class]);
+    MZExpect(MZWait(5, ^{ return (BOOL)([table numberOfRows] == 20); }), @"shows more songs");
+    MZPause(0.5);
+    MZExpect(!MZFind(page, NSClassFromString(@"MZFooter")), @"does not offer more when there are none");
+    NSMutableSet *artists = [NSMutableSet set];
+    for (NSInteger i = 0; i < [table numberOfRows]; i++) {
+        [artists addObject:[table.dataSource tableView:table objectValueForTableColumn:[table tableColumnWithIdentifier:@"artist"] row:i] ?: @""];
+    }
+    MZExpect([artists count] == 1, @"only shows songs of that artist");
+    MZPicture(@"36-artist-more-songs", window);
+}
+
 static void MZTour(void) {
     MZMainWindow *main = [MZMainWindow shared];
     NSWindow *window = main.window;
@@ -336,6 +393,7 @@ static void MZTour(void) {
     MZExpect(MZWait(10, ^{ return (BOOL)(player.state == MZPlaybackPlaying); }), @"plays");
     MZPicture(@"04-songs", window);
     MZTestControls(window);
+    MZTestBottomButtons(window);
     NSSegmentedControl *navigation = MZFind(window.contentView, [NSSegmentedControl class]);
     NSSize natural = [[navigation cell] cellSize];
     MZExpect(NSHeight(navigation.frame) >= natural.height && NSWidth(navigation.frame) >= natural.width
@@ -386,6 +444,7 @@ static void MZTour(void) {
     MZPicture(@"08-playlist", window);
     [main openItem:[library itemsOf:MZLibraryArtists][1] selecting:nil];
     MZPicture(@"09-artist", window);
+    MZTestSongsOfArtist(window);
     [main openItem:[library itemsOf:MZLibraryShows][0] selecting:nil];
     MZPicture(@"10-podcast", window);
     [main goBack:nil];
@@ -396,6 +455,8 @@ static void MZTour(void) {
     field = (NSSearchField *)MZToolbarView(window, @"search");
     field.stringValue = @"Serenade";
     [NSApp sendAction:field.action to:field.target from:field];
+    NSView *results = [[window.contentView subviews][0] subviews][1];
+    MZExpect(MZWait(5, ^{ return (BOOL)([MZFind(results, [NSTableView class]) numberOfRows] > 10); }), @"finds more songs than fit into one answer");
     MZPicture(@"11-search", window);
 
     [player playNext:[[library itemsOf:MZLibraryTracks] subarrayWithRange:NSMakeRange(10, 2)]];

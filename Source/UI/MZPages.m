@@ -127,9 +127,58 @@ static const CGFloat MZHeaderHeight = 144;
 
 @end
 
-/// Puts the header above the content, and a message in the middle.
+/// A strip with a button to get more.
+@interface MZFooter : NSView
++ (instancetype)footerWithTitle:(NSString *)title target:(id)target action:(SEL)action;
+@property (nonatomic) BOOL isLoading;
+@end
+
+static const CGFloat MZFooterHeight = 34;
+
+@implementation MZFooter {
+    NSButton *_button;
+    NSString *_title;
+}
+
++ (instancetype)footerWithTitle:(NSString *)title target:(id)target action:(SEL)action {
+    MZFooter *footer = [[self alloc] initWithFrame:NSMakeRect(0, 0, 300, MZFooterHeight)];
+    NSButton *button = [[NSButton alloc] initWithFrame:NSZeroRect];
+    button.bezelStyle = NSTexturedRoundedBezelStyle;
+    button.font = [NSFont systemFontOfSize:12];
+    button.title = title;
+    button.target = target;
+    button.action = action;
+    [button sizeToFit];
+    [button setFrameSize:NSMakeSize(NSWidth(button.frame) + 16, NSHeight(button.frame))];
+    footer->_button = button;
+    footer->_title = title;
+    [footer addSubview:button];
+    return footer;
+}
+
+- (void)setIsLoading:(BOOL)isLoading {
+    _isLoading = isLoading;
+    _button.title = isLoading ? @"Loading\u2026" : _title;
+    _button.enabled = !isLoading;
+}
+
+- (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
+    NSSize size = _button.frame.size;
+    [_button setFrameOrigin:NSMakePoint(floor((NSWidth(self.bounds) - size.width) / 2), floor((NSHeight(self.bounds) - size.height) / 2))];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    [[NSColor colorWithCalibratedWhite:0.95 alpha:1] set];
+    NSRectFill(self.bounds);
+    [[NSColor colorWithCalibratedWhite:0.78 alpha:1] set];
+    NSRectFill(NSMakeRect(0, NSHeight(self.bounds) - 1, NSWidth(self.bounds), 1));
+}
+
+@end
+
+/// Puts the header above the content, the footer below, and a message in the middle.
 @interface MZPageView : NSView
-@property (nonatomic) NSView *header, *content, *message;
+@property (nonatomic) NSView *header, *content, *footer, *message;
 @property (nonatomic) BOOL hidesHeader;
 @end
 
@@ -148,6 +197,7 @@ static const CGFloat MZHeaderHeight = 144;
 }
 
 - (void)setContent:(NSView *)content { _content = [self replace:_content with:content]; }
+- (void)setFooter:(NSView *)footer { _footer = [self replace:_footer with:footer]; }
 - (void)setMessage:(NSView *)message {
     [_message removeFromSuperview];
     _message = message;
@@ -173,6 +223,11 @@ static const CGFloat MZHeaderHeight = 144;
     if (self.header && !self.hidesHeader) {
         self.header.frame = NSMakeRect(0, NSHeight(bounds) - MZHeaderHeight, NSWidth(bounds), MZHeaderHeight);
         bounds.size.height = MAX(0, NSHeight(bounds) - MZHeaderHeight);
+    }
+    if (self.footer) {
+        self.footer.frame = NSMakeRect(0, 0, NSWidth(bounds), MZFooterHeight);
+        bounds.origin.y = MZFooterHeight;
+        bounds.size.height = MAX(0, NSHeight(bounds) - MZFooterHeight);
     }
     self.content.frame = bounds;
     self.message.frame = NSInsetRect(NSMakeRect(0, NSMidY(bounds) - 60, NSWidth(bounds), 120), 20, 0);
@@ -254,6 +309,7 @@ static const CGFloat MZHeaderHeight = 144;
 @property (nonatomic) BOOL showsItems;
 /// What is loading for the page right now.
 @property (nonatomic) MZTask *task;
+- (void)setFooter:(NSView *)footer;
 @end
 
 static NSString *const MZBrowserKey = @"browser";
@@ -604,6 +660,12 @@ static NSString *const MZBrowserKey = @"browser";
     _wanted = nil;
 }
 
+/// Below the songs or covers, or nil.
+- (void)setFooter:(NSView *)footer {
+    [self view];
+    _pageView.footer = footer;
+}
+
 - (void)showMessage:(NSString *)text { [self showMessage:text button:nil action:nil]; }
 
 - (void)showMessage:(NSString *)text button:(NSString *)title action:(dispatch_block_t)action {
@@ -915,16 +977,25 @@ static NSString *const MZBrowserKey = @"browser";
 
 @end
 
+static const NSInteger MZSongsTab = 3;
+static const NSUInteger MZSongsAtOnce = 10;
+
 @implementation MZArtistPage {
     MZArtist *_artist;
-    /// Results of the tabs by index.
+    /// Albums of the tabs by index.
     NSMutableDictionary *_results;
+    /// What was found, which can be more than what is shown.
+    NSMutableArray *_songs;
+    NSUInteger _shownSongs, _songOffset;
+    BOOL _hasAllSongs;
+    MZFooter *_footer;
 }
 
 - (instancetype)initWithArtist:(MZArtist *)artist {
     if ((self = [super initWithNibName:nil bundle:nil])) {
         _artist = artist;
         _results = [NSMutableDictionary dictionary];
+        _songs = [NSMutableArray array];
         self.identifier = artist.uri;
         self.title = artist.name;
         self.tabs = @[@"Albums", @"Singles", @"Appears On", @"Songs"];
@@ -945,14 +1016,25 @@ static NSString *const MZBrowserKey = @"browser";
     }];
 }
 
-- (void)willShow { if (!_results[@(self.tab)] && !self.task) [self reload]; }
+- (void)willShow {
+    BOOL isKnown = self.tab == MZSongsTab ? _shownSongs || _hasAllSongs : _results[@(self.tab)] != nil;
+    if (!isKnown && !self.task) [self reload];
+}
 
 - (void)reload {
     NSInteger tab = self.tab;
     NSArray *known = _results[@(tab)];
     self.task = nil;
+    self.footer = nil;
+    if (tab == MZSongsTab) {
+        [self showTracks:@[]];
+        NSUInteger count = MAX(_shownSongs, MZSongsAtOnce);
+        _shownSongs = 0;
+        [self showSongs:count];
+        return;
+    }
     if (known) {
-        [self show:known tab:tab isLast:YES];
+        [self show:known isLast:YES];
         return;
     }
     [self showItems:@[] singular:@"" plural:@""];
@@ -970,23 +1052,76 @@ static NSString *const MZBrowserKey = @"browser";
         // The same album can be in there several times.
         for (MZItem *item in items) if (![all containsObject:item]) [all addObject:item];
         if (isLast) page->_results[@(tab)] = [all copy];
-        [page show:all tab:tab isLast:isLast];
+        [page show:all isLast:isLast];
     };
-    if (tab == 3) {
-        NSString *query = [NSString stringWithFormat:@"artist:\"%@\"", _artist.name];
-        self.task = [[MZSpotify shared] search:query kind:@"track" offset:0 handler:^(NSArray *items, NSUInteger total, BOOL isLast, NSError *error) {
-            handler(items, total, YES, error);
-        }];
-    } else {
-        NSString *groups = @[@"album,compilation", @"single", @"appears_on"][tab];
-        self.task = [[MZSpotify shared] loadAlbumsOfArtist:_artist groups:groups handler:handler];
-    }
+    NSString *groups = @[@"album,compilation", @"single", @"appears_on"][tab];
+    self.task = [[MZSpotify shared] loadAlbumsOfArtist:_artist groups:groups handler:handler];
 }
 
-- (void)show:(NSArray *)items tab:(NSInteger)tab isLast:(BOOL)isLast {
-    if (tab == 3) [self showTracks:items];
-    else [self showItems:items singular:@"album" plural:@"albums"];
+- (void)show:(NSArray *)items isLast:(BOOL)isLast {
+    [self showItems:items singular:@"album" plural:@"albums"];
     if (isLast && ![items count]) [self showMessage:@"There is nothing here."];
+}
+
+#pragma mark Songs
+
+/// Spotify does not tell which songs of an artist are the most popular.  Its search has these
+/// first, but only gives ten at once, with songs of others and the same ones again.
+- (void)showSongs:(NSUInteger)count {
+    if (!_footer) _footer = [MZFooter footerWithTitle:@"Show More Songs" target:self action:@selector(showMoreSongs:)];
+    if (_shownSongs) _footer.isLoading = YES;
+    else [self showSpinner];
+    [self findSongs:count requests:5];
+}
+
+- (void)showMoreSongs:(id)sender { if (!self.task) [self showSongs:_shownSongs + MZSongsAtOnce]; }
+
+- (void)findSongs:(NSUInteger)count requests:(NSUInteger)requests {
+    if (_hasAllSongs || [_songs count] >= count || !requests) {
+        // Do not go on forever if nothing new comes.
+        if (!requests && [_songs count] <= _shownSongs) _hasAllSongs = YES;
+        [self showFoundSongs:count];
+        return;
+    }
+    NSString *name = [_artist.name stringByReplacingOccurrencesOfString:@"\"" withString:@" "];
+    __weak MZArtistPage *weakSelf = self;
+    self.task = [[MZSpotify shared] search:[NSString stringWithFormat:@"artist:\"%@\"", name] kind:@"track" offset:_songOffset
+                                   handler:^(NSArray *items, NSUInteger total, BOOL isLast, NSError *error) {
+        MZArtistPage *page = weakSelf;
+        if (!page) return;
+        page.task = nil;
+        if (error) {
+            page->_footer.isLoading = NO;
+            [page showError:error];
+            return;
+        }
+        for (MZTrack *track in items) if ([page isByArtist:track] && ![page->_songs containsObject:track]) [page->_songs addObject:track];
+        page->_songOffset += MZSongsAtOnce;
+        page->_hasAllSongs = isLast;
+        [page findSongs:count requests:requests - 1];
+    }];
+}
+
+- (BOOL)isByArtist:(MZTrack *)track {
+    for (MZArtist *artist in track.artists) {
+        if ([artist isEqual:_artist] || [artist.name caseInsensitiveCompare:_artist.name ?: @""] == NSOrderedSame) return YES;
+    }
+    return NO;
+}
+
+- (void)showFoundSongs:(NSUInteger)count {
+    NSUInteger start = _shownSongs;
+    _shownSongs = MIN(count, [_songs count]);
+    NSArray *new = [_songs subarrayWithRange:NSMakeRange(start, _shownSongs - start)];
+    if (start) {
+        [self appendTracks:new];
+        if (![self isNarrowed]) [[MZPlayer shared] extend:new context:self.identifier];
+    } else {
+        [self showTracks:new];
+    }
+    _footer.isLoading = NO;
+    self.footer = _hasAllSongs && _shownSongs == [_songs count] ? nil : _footer;
+    if (!_shownSongs) [self showMessage:@"There is nothing here."];
 }
 
 @end

@@ -13,7 +13,7 @@ A native Spotify client for OS X 10.9 Mavericks, written in Objective-C and AppK
 - Search, recently played, your favorites, and pages for artists, albums and podcasts
 - The cover of the current song at the bottom of the sidebar
 - A display like in iTunes 10, with a visualizer that follows the music
-- Gapless playback, Up Next, shuffle and repeat, and equal volume for all songs
+- Gapless playback, Up Next, shuffle and repeat (at the bottom left), and equal volume for all songs
 - Make, rename and delete playlists, and drag songs onto them
 - Media keys, the Dock menu, notifications, full screen, and most things with the keyboard
 - Small and quick: one program without a web view, Electron, or any framework that is not part of OS X

@@ -224,7 +224,7 @@ static const NSUInteger MZAlbumRows = 4;
     _tracks = [tracks copy] ?: @[];
     [self sort];
     [_table reloadData];
-    _isAtEnd = NO;
+    [self checkEndSoon];
     if (![selected count]) return;
     NSSet *wanted = [NSSet setWithArray:selected];
     NSMutableIndexSet *rows = [NSMutableIndexSet indexSet];
@@ -244,7 +244,13 @@ static const NSUInteger MZAlbumRows = 4;
     _tracks = [_tracks arrayByAddingObjectsFromArray:tracks];
     [self sort];
     [_table noteNumberOfRowsChanged];
+    [self checkEndSoon];
+}
+
+/// Few songs do not fill the window, so nobody could scroll to get more.
+- (void)checkEndSoon {
     _isAtEnd = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self didScroll]; });
 }
 
 - (void)sort {
@@ -351,7 +357,7 @@ static const NSUInteger MZAlbumRows = 4;
 }
 
 - (void)didScroll {
-    if (!self.onEnd || _isAtEnd || ![_sorted count]) return;
+    if (!self.onEnd || _isAtEnd || ![_sorted count] || !_scroll.window) return;
     if (NSMaxY([_table visibleRect]) < NSMaxY(_table.bounds) - 200) return;
     // Until there are more songs.
     _isAtEnd = YES;

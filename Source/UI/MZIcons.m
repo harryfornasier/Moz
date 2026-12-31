@@ -166,11 +166,13 @@ static void MZDrawIn16(MZIcon icon) {
             }
             [fill closePath];
             break;
-        case MZIconArtwork:
+        case MZIconArtworkUp:
+        case MZIconArtworkDown:
             // Even-odd: a frame with a triangle inside.
             [fill appendBezierPathWithRoundedRect:NSMakeRect(1, 2, 14, 12) xRadius:2 yRadius:2];
             [fill appendBezierPathWithRoundedRect:NSMakeRect(2.6, 3.6, 10.8, 8.8) xRadius:0.8 yRadius:0.8];
-            MZPolygon(fill, (CGFloat[]){4.8, 5.8, 11.2, 5.8, 8, 10.2}, 3);
+            if (icon == MZIconArtworkUp) MZPolygon(fill, (CGFloat[]){4.8, 5.8, 11.2, 5.8, 8, 10.2}, 3);
+            else MZPolygon(fill, (CGFloat[]){4.8, 10.2, 11.2, 10.2, 8, 5.8}, 3);
             break;
         case MZIconPlus:
             [fill appendBezierPathWithRect:NSMakeRect(7.1, 3, 1.8, 10)];

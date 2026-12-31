@@ -60,6 +60,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     NSTextField *_title, *_status;
     MZRoundButton *_play;
     NSButton *_upNextButton;
+    MZGlyphButton *_shuffle, *_repeat, *_artwork;
     MZVolumeSlider *_volume;
     NSSearchField *_search;
     MZUpNext *_upNext;
@@ -101,11 +102,13 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
 
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(playerDidChange) name:MZPlayerDidChangeNotification object:nil];
+        [center addObserver:self selector:@selector(queueDidChange) name:MZPlayerQueueDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(playerDidFail:) name:MZPlayerDidFailNotification object:nil];
         [center addObserver:self selector:@selector(libraryDidFail:) name:MZLibraryDidFailNotification object:nil];
         [center addObserver:self selector:@selector(pageDidChange:) name:MZPageDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(authDidChange) name:MZAuthDidChangeNotification object:nil];
         [self playerDidChange];
+        [self queueDidChange];
     }
     return self;
 }
@@ -177,11 +180,18 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     [_split setPosition:190 ofDividerAtIndex:0];
     _split.autosaveName = @"Sidebar";
 
-    MZGlyphButton *add = [MZGlyphButton buttonWithIcon:MZIconPlus size:14 frame:NSMakeRect(6, 0, 28, MZStatusHeight) target:self
+    // With the spacing of iTunes 10.
+    MZGlyphButton *add = [MZGlyphButton buttonWithIcon:MZIconPlus size:18 frame:NSMakeRect(16, 0, 32, MZStatusHeight) target:self
                                                 action:@selector(newPlaylist:) toolTip:@"New Playlist"];
-    [root addSubview:add];
-    [root addSubview:[MZGlyphButton buttonWithIcon:MZIconArtwork size:13 frame:NSMakeRect(36, 0, 28, MZStatusHeight) target:self
-                                            action:@selector(toggleNowPlaying:) toolTip:@"Show or hide the cover of the current song"]];
+    // The app delegate also has these for the menu.
+    _shuffle = [MZGlyphButton buttonWithIcon:MZIconShuffle size:16 frame:NSMakeRect(55, 0, 32, MZStatusHeight) target:nil
+                                      action:@selector(toggleShuffle:) toolTip:@"Shuffle"];
+    _repeat = [MZGlyphButton buttonWithIcon:MZIconRepeat size:16 frame:NSMakeRect(94, 0, 32, MZStatusHeight) target:self
+                                     action:@selector(nextRepeat:) toolTip:@"Repeat"];
+    _artwork = [MZGlyphButton buttonWithIcon:MZIconArtworkUp size:15 frame:NSMakeRect(132, 0, 32, MZStatusHeight) target:self
+                                      action:@selector(toggleNowPlaying:) toolTip:@"Show or hide the cover of the current song"];
+    for (NSView *button in @[add, _shuffle, _repeat, _artwork]) [root addSubview:button];
+    [self updateArtwork];
     _upNextButton = [MZGlyphButton buttonWithIcon:MZIconQueue size:14 frame:NSMakeRect(NSWidth(bounds) - 36, 0, 28, MZStatusHeight) target:self
                                            action:@selector(showUpNext:) toolTip:@"Up Next"];
     _upNextButton.autoresizingMask = NSViewMinXMargin;
@@ -189,7 +199,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     _status = MZLabel([NSFont systemFontOfSize:11], [NSColor colorWithCalibratedWhite:0.25 alpha:1]);
     _status.alignment = NSCenterTextAlignment;
     [[_status cell] setBackgroundStyle:NSBackgroundStyleRaised];
-    _status.frame = NSMakeRect(70, 4, NSWidth(bounds) - 140, 15);
+    _status.frame = NSMakeRect(170, 4, NSWidth(bounds) - 340, 15);
     _status.autoresizingMask = NSViewWidthSizable;
     [root addSubview:_status];
 }
@@ -434,7 +444,14 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
 - (void)selectView:(id)sender { _page.viewMode = _views.selectedSegment; }
 - (void)selectViewFromMenu:(NSMenuItem *)sender { _page.viewMode = sender.tag; }
 - (void)toggleVisualizer:(id)sender { _display.showsVisualizer = !_display.showsVisualizer; }
-- (void)toggleNowPlaying:(id)sender { _nowPlaying.showsCover = !_nowPlaying.showsCover; }
+- (void)updateArtwork { _artwork.icon = _nowPlaying.showsCover ? MZIconArtworkDown : MZIconArtworkUp; }
+
+- (void)toggleNowPlaying:(id)sender {
+    _nowPlaying.showsCover = !_nowPlaying.showsCover;
+    [self updateArtwork];
+}
+
+- (void)nextRepeat:(id)sender { [MZPlayer shared].repeat = ([MZPlayer shared].repeat + 1) % 3; }
 - (void)toggleBrowser:(id)sender { _page.showsBrowser = !_page.showsBrowser; }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -525,6 +542,13 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     if (!_volume.isTracking) _volume.doubleValue = player.volume;
     self.window.title = player.track ? [NSString stringWithFormat:@"%@ \u2014 %@", player.track.name, player.track.artistNames] : @"Moz";
     if (player.state == MZPlaybackPlaying) [self hideProblem];
+}
+
+- (void)queueDidChange {
+    MZPlayer *player = [MZPlayer shared];
+    _shuffle.isOn = player.shuffle;
+    _repeat.isOn = player.repeat != MZRepeatOff;
+    _repeat.icon = player.repeat == MZRepeatOne ? MZIconRepeatOne : MZIconRepeat;
 }
 
 - (void)playPause:(id)sender { [[MZPlayer shared] playPause]; }

@@ -321,6 +321,10 @@ class Handler(BaseHTTPRequestHandler):
                     "show": [SHOW], "episode": EPISODES}[kind]
             word = self.query["q"].lower()
             found = [it for it in pool if word in json.dumps([it["name"], it.get("artists")], ensure_ascii=False).lower()] or pool
+            if word.startswith('artist:"') and kind == "track":
+                # Like the real one, with songs of others and the same ones again.
+                own = [it for it in pool if word[8:-1] in json.dumps(it["artists"], ensure_ascii=False).lower()]
+                found = own[:5] + [it for it in pool if it not in own][:5] + own
             self.answer({kind + "s": self.page(found)})
         elif playlist and len(names) == 2:
             if method == "PUT":

@@ -22,8 +22,9 @@ typedef NS_ENUM(NSInteger, MZIcon) {
     MZIconClock,
     MZIconStar,
     MZIconPlus,
-    /// A picture at the bottom of the sidebar.
-    MZIconArtwork,
+    /// Shows or hides the picture at the bottom of the sidebar.
+    MZIconArtworkUp,
+    MZIconArtworkDown,
 };
 
 /// `size` is the width and height in points.

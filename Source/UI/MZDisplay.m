@@ -70,7 +70,7 @@ static NSColor *MZRGB(int red, int green, int blue) {
 @end
 
 @implementation MZDisplay {
-    MZGlyphButton *_shuffle, *_repeat, *_heart;
+    MZGlyphButton *_heart;
     MZDotButton *_change, *_current;
     MZVisualizer *_visualizer;
     NSTimer *_timer;
@@ -84,10 +84,6 @@ static NSColor *MZRGB(int red, int green, int blue) {
     if ((self = [super initWithFrame:frame])) {
         _dragged = -1;
         _showsDuration = [[NSUserDefaults standardUserDefaults] boolForKey:@"showsDuration"];
-        _shuffle = [MZGlyphButton buttonWithIcon:MZIconShuffle size:12 frame:NSMakeRect(0, 0, 22, 18) target:self
-                                          action:@selector(toggleShuffle:) toolTip:@"Shuffle"];
-        _repeat = [MZGlyphButton buttonWithIcon:MZIconRepeat size:12 frame:NSMakeRect(0, 0, 22, 18) target:self
-                                         action:@selector(toggleRepeat:) toolTip:@"Repeat"];
         _heart = [MZGlyphButton buttonWithIcon:MZIconHeartEmpty size:12 frame:NSMakeRect(0, 0, 22, 18) target:self
                                         action:@selector(toggleSaved:) toolTip:@"Add to Songs"];
         _change = [self dotWithAction:@selector(changeDisplay:) toolTip:@"Show or hide the visualizer"];
@@ -95,7 +91,7 @@ static NSColor *MZRGB(int red, int green, int blue) {
         _current.isArrow = YES;
         _visualizer = [[MZVisualizer alloc] initWithFrame:NSMakeRect(0, 0, 300, 31)];
         _showsVisualizer = [[NSUserDefaults standardUserDefaults] boolForKey:MZVisualizerKey];
-        for (NSView *view in @[_shuffle, _repeat, _heart, _change, _current, _visualizer]) [self addSubview:view];
+        for (NSView *view in @[_heart, _change, _current, _visualizer]) [self addSubview:view];
         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
         [center addObserver:self selector:@selector(playerDidChange) name:MZPlayerDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(playerDidChange) name:MZPlayerQueueDidChangeNotification object:nil];
@@ -137,14 +133,12 @@ static NSColor *MZRGB(int red, int green, int blue) {
     [_change setFrameOrigin:NSMakePoint(5, 12)];
     [_current setFrameOrigin:NSMakePoint(width - 22, 12)];
     _visualizer.frame = NSMakeRect(MZSide, 5, width - 2 * MZSide, 31);
-    [_shuffle setFrameOrigin:NSMakePoint(MZSide, height - 20)];
-    [_repeat setFrameOrigin:NSMakePoint(right, height - 20)];
-    [_heart setFrameOrigin:NSMakePoint(right - 20, height - 20)];
+    [_heart setFrameOrigin:NSMakePoint(right, height - 20)];
 }
 
 - (NSRect)textRect {
     // As much space at both sides, so that the title is in the middle.
-    CGFloat side = MZSide + 42;
+    CGFloat side = MZSide + 24;
     return NSMakeRect(side, 12, MAX(10, NSWidth(self.bounds) - 2 * side), NSHeight(self.bounds) - 14);
 }
 
@@ -158,17 +152,12 @@ static NSColor *MZRGB(int red, int green, int blue) {
 - (void)playerDidChange {
     MZPlayer *player = [MZPlayer shared];
     MZTrack *track = player.track;
-    _shuffle.isOn = player.shuffle;
-    _repeat.isOn = player.repeat != MZRepeatOff;
-    _repeat.icon = player.repeat == MZRepeatOne ? MZIconRepeatOne : MZIconRepeat;
     BOOL isSaved = track && [[MZLibrary shared] isSaved:track];
     _heart.icon = isSaved ? MZIconHeart : MZIconHeartEmpty;
     _heart.toolTip = isSaved ? @"Remove from Songs" : @"Add to Songs";
     // Only the machine tells how the music sounds.
     BOOL hasSound = player.soundPort != 0, isPlain = track && ![self isShowingVisualizer];
     [_heart setHidden:!isPlain || track.isEpisode];
-    [_shuffle setHidden:!isPlain];
-    [_repeat setHidden:!isPlain];
     [_change setHidden:!track || !hasSound];
     [_current setHidden:!track];
     [_visualizer setHidden:![self isShowingVisualizer]];
@@ -210,8 +199,6 @@ static NSColor *MZRGB(int red, int green, int blue) {
     [self setNeedsDisplayInRect:rect];
 }
 
-- (void)toggleShuffle:(id)sender { [MZPlayer shared].shuffle = ![MZPlayer shared].shuffle; }
-- (void)toggleRepeat:(id)sender { [MZPlayer shared].repeat = ([MZPlayer shared].repeat + 1) % 3; }
 
 - (void)toggleSaved:(id)sender {
     MZTrack *track = [MZPlayer shared].track;
