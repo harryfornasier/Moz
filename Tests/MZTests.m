@@ -785,8 +785,9 @@ static void testSpectrum(void) {
     MZPlay(analyzer, 200, 5000, 1, loud);
     int low = MZHighestBand(loud), high = MZHighestBand(loud + MZSpectrumBands);
     printf("bands %d and %d, levels %g and %g\n", low, high, loud[low], loud[MZSpectrumBands + high]);
-    CHECK(low >= 6 && low <= 9);
-    CHECK(high >= 16 && high <= 18);
+    // The bands start at 43 Hz, and grow by the same factor up to 10 kHz: 172 to 215 Hz, and 4.5 to 6 kHz.
+    CHECK(low == 5);
+    CHECK(high == 17);
     CHECK(loud[low] > 0.5 && loud[MZSpectrumBands + high] == 1);
     // Every channel on its own, and nothing where there is no tone.
     CHECK(loud[high] < 0.3 && loud[MZSpectrumBands + low] < 0.3);
