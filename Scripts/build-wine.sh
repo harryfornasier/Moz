@@ -15,7 +15,13 @@ OUT=$BUILD/wine
 LOG=/tmp/wineskin_build.log
 export WINESKIN_SYSROOT=$SDK
 : > $LOG
-trap 'grep -n -E -B 8 "error:|ERROR|\*\*\*" $LOG | cut -c 1-300 | head -n 120; echo ...; tail -n 60 $LOG | cut -c 1-300' ERR
+report() {
+    [ "$1" -eq 0 ] && return
+    grep -n -E -A 6 ' error: |ld: |ERROR:|Undefined symbols|\*\*\*' $LOG | cut -c 1-260 | head -n 200
+    echo ...
+    tail -n 15 $LOG | cut -c 1-260
+}
+trap 'report $?' EXIT
 
 # change FILE [SED ARGUMENTS]: changes one of the scripts, and stops if that did nothing.
 change() {
@@ -52,7 +58,10 @@ step bash "$SUPPORT/toolchain/bootstrap.sh"
 step bash "$SUPPORT/deps/build_deps.sh"
 # This answer makes Wine use its own loader for older systems.
 export ac_cv_cflags__Wl__no_huge=no
+# Shows all problems at once.
+export MAKEFLAGS=-k
 step bash "$SUPPORT/build.sh" 64
+unset MAKEFLAGS
 
 # shellcheck disable=SC1091
 . "$SUPPORT/scripts/env.sh"
