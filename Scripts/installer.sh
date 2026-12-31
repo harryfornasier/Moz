@@ -11,14 +11,15 @@ trap '[ ! -e "$WORK/open" ] || hdiutil detach -quiet -force $VOLUME; rm -rf "$WO
 mkdir -p "$WORK/content/.background"
 ditto build/Moz.app "$WORK/content/Moz.app"
 ln -s /Applications "$WORK/content/Applications"
-cp Resources/Moz.icns "$WORK/content/.VolumeIcon.icns"
 # One picture for ordinary and Retina displays.
 tiffutil -cathidpicheck Resources/Installer/background.png Resources/Installer/background@2x.png \
     -out "$WORK/content/.background/picture.tiff" 2> /dev/null
 # Both formats can be read by OS X 10.9, unlike what newer systems prefer.
-hdiutil create -quiet -srcfolder "$WORK/content" -volname Moz -fs HFS+ -format UDRW "$WORK/moz.dmg"
+hdiutil create -quiet -srcfolder "$WORK/content" -volname Moz -fs HFS+ -size 160m -format UDRW "$WORK/moz.dmg"
 hdiutil attach -quiet -noautoopen "$WORK/moz.dmg"
 touch "$WORK/open"
+# hdiutil leaves this out.
+cp Resources/Moz.icns $VOLUME/.VolumeIcon.icns
 SetFile -a C $VOLUME
 
 # Finder saves how the window looks.  Files that other tools make for it have no background

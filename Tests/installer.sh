@@ -14,6 +14,7 @@ check "has the Applications folder" '[ "$(readlink /Volumes/Moz/Applications)" =
 # Dragging it is the same as this.
 WORK=$(mktemp -d)
 ditto /Volumes/Moz/Moz.app "$WORK/Moz.app"
+check "has an icon of its own" "cmp Resources/Moz.icns /Volumes/Moz/.VolumeIcon.icns"
 check "can be copied" '[ -x "$WORK/Moz.app/Contents/MacOS/Moz" ]'
 open /Volumes/Moz
 sleep 6
