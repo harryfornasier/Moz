@@ -22,8 +22,8 @@ You need an Intel Mac with OS X 10.9 or later, and **Spotify Premium**.
 
 ## Install
 
-1. Download the file that starts with `Moz-` from the [latest release](https://github.com/harryfornasier/Moz/releases/latest), about 90 MB. The "Source code" files there are not the app.
-2. Double-click it, and drag Moz into your Applications folder.
+1. Download the file that ends with `.dmg` from the [latest release](https://github.com/harryfornasier/Moz/releases/latest), about 90 MB. The "Source code" files there are not the app.
+2. Double-click it, and drag Moz onto the Applications folder next to it. Then open Moz from your Applications folder, and not from the window of the download.
 3. Moz is not signed, so OS X may refuse to open it. If so, click it with the Control key held down, choose "Open", and confirm. This is only needed once.
 
 Moz then opens its preferences, where you set up two things.
@@ -144,7 +144,7 @@ sudo chown "$USER" build build/downloads
 Scripts/build.sh
 ```
 
-This makes `build/Moz.app`, and `build/Moz.tar.gz` to copy to your Mac. The first time, it downloads the SDKs of OS X 10.9 and 11.3 from a [collection on GitHub](https://github.com/phracker/MacOSX-SDKs). Set `MAVERICKS_SDK` and `NEWER_SDK` to use your own.
+This makes `build/Moz.app`, and `build/Moz.tar.gz` to copy to your Mac. On a recent Mac, `Scripts/installer.sh` then makes the disk image `build/Moz.dmg`; GitHub does that for every change. The first time, it downloads the SDKs of OS X 10.9 and 11.3 from a [collection on GitHub](https://github.com/phracker/MacOSX-SDKs). Set `MAVERICKS_SDK` and `NEWER_SDK` to use your own.
 
 The third step also works on a newer Mac, with `build/moz-linux.iso` from a Linux computer.
 

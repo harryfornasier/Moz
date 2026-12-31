@@ -69,6 +69,29 @@ jobs:
           path: tests.tar.gz
           retention-days: 3
 
+  # Only a Mac can make a disk image.
+  installer:
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Moz
+          path: build
+      - run: tar -xzf build/Moz.tar.gz -C build
+      - run: Scripts/installer.sh
+      - run: Tests/installer.sh
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: installer
+          path: |
+            build/Moz.dmg
+            build/pictures/installer.png
+          compression-level: 0
+
   # There is no Mavericks to rent, but the oldest Intel Mac that there is still finds most bugs.
   test:
     needs: build
