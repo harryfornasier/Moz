@@ -7,7 +7,7 @@
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
-VERSION=${MOZ_VERSION:-1.2}
+VERSION=${MOZ_VERSION:-1.3}
 
 "$ROOT/Scripts/build-libraries.sh"
 if [ ! -f "$BUILD/moz-linux.iso" ]; then

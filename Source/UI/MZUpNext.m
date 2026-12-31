@@ -123,13 +123,13 @@ static const CGFloat MZRowHeight = 40;
 
 - (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 
-- (void)toggleBelow:(NSView *)view {
+- (void)toggleAbove:(NSView *)view {
     if ([_popover isShown]) {
         [_popover close];
         return;
     }
     [self reload];
-    [_popover showRelativeToRect:NSInsetRect(view.bounds, 0, 10) ofView:view preferredEdge:NSMinYEdge];
+    [_popover showRelativeToRect:NSInsetRect(view.bounds, 0, 3) ofView:view preferredEdge:NSMaxYEdge];
 }
 
 - (void)update { if ([_popover isShown]) [self reload]; }

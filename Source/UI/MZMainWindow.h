@@ -23,6 +23,7 @@
 /// The tag is an MZViewMode.
 - (void)selectViewFromMenu:(NSMenuItem *)sender;
 - (void)toggleBrowser:(id)sender;
+- (void)toggleNowPlaying:(id)sender;
 - (void)showUpNext:(id)sender;
 - (void)focusSearch:(id)sender;
 - (void)newPlaylist:(id)sender;

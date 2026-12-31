@@ -16,8 +16,9 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
 @interface MZTrackTable () <NSTableViewDataSource, NSTableViewDelegate>
 - (void)deleteSelection;
 - (NSArray *)selection;
-/// The songs of an album if there is its cover, or an empty range.
-- (NSRange)albumAt:(NSPoint)point;
+/// The rows with the songs of an album if there is its cover, or nil.
+- (NSIndexSet *)albumAt:(NSPoint)point;
+- (NSInteger)songInRow:(NSInteger)row;
 - (void)drawAlbums:(NSRect)dirtyRect;
 @end
 
@@ -39,13 +40,13 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
 
 /// A click on a cover selects all of its songs.
 - (void)mouseDown:(NSEvent *)event {
-    NSRange album = [self.owner albumAt:[self convertPoint:[event locationInWindow] fromView:nil]];
-    if (!album.length) {
+    NSIndexSet *album = [self.owner albumAt:[self convertPoint:[event locationInWindow] fromView:nil]];
+    if (!album) {
         [super mouseDown:event];
         return;
     }
     [self.window makeFirstResponder:self];
-    [self selectRowIndexes:[NSIndexSet indexSetWithIndexesInRange:album]
+    [self selectRowIndexes:album
       byExtendingSelection:([event modifierFlags] & (NSCommandKeyMask | NSShiftKeyMask)) != 0];
     if ([event clickCount] == 2) [self.owner playSelection];
 }
@@ -53,9 +54,9 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
     NSInteger row = [self rowAtPoint:point];
-    if (row < 0) return nil;
-    NSRange album = [self.owner albumAt:point];
-    if (album.length) [self selectRowIndexes:[NSIndexSet indexSetWithIndexesInRange:album] byExtendingSelection:NO];
+    NSIndexSet *album = [self.owner albumAt:point];
+    if (!album && [self.owner songInRow:row] < 0) return nil;
+    if (album) [self selectRowIndexes:album byExtendingSelection:NO];
     else if (![self isRowSelected:row]) [self selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
     return [MZActions menuForItems:[self.owner selection] playlist:self.owner.playlist];
 }
@@ -114,11 +115,15 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
 }
 @end
 
-static const CGFloat MZAlbumCover = 88;
+/// Fits into this many rows.  Albums with fewer songs get empty rows, as every cover has
+/// the same size.
+static const CGFloat MZAlbumCover = 68;
+static const NSUInteger MZAlbumRows = 4;
 
 @implementation MZTrackTable {
-    /// Ranges of songs in a row that are of the same album, if there are covers.
-    NSArray *_albums;
+    /// Only if there are covers: the rows of every album, and the index of the song in
+    /// every row, or -1 if it is empty.
+    NSArray *_albums, *_songs;
     BOOL _hasCovers;
     MZTableView *_table;
     NSScrollView *_scroll;
@@ -222,7 +227,11 @@ static const CGFloat MZAlbumCover = 88;
     _isAtEnd = NO;
     if (![selected count]) return;
     NSSet *wanted = [NSSet setWithArray:selected];
-    NSIndexSet *rows = [_sorted indexesOfObjectsPassingTest:^BOOL(id track, NSUInteger index, BOOL *stop) { return [wanted containsObject:track]; }];
+    NSMutableIndexSet *rows = [NSMutableIndexSet indexSet];
+    for (NSInteger row = 0; row < [self rowCount]; row++) {
+        NSInteger song = [self songInRow:row];
+        if (song >= 0 && [wanted containsObject:_sorted[song]]) [rows addIndex:row];
+    }
     [_table selectRowIndexes:rows byExtendingSelection:NO];
 }
 
@@ -241,15 +250,40 @@ static const CGFloat MZAlbumCover = 88;
 - (void)sort {
     [self sortTracks];
     if (!_hasCovers) return;
-    NSMutableArray *albums = [NSMutableArray array];
+    NSMutableArray *albums = [NSMutableArray array], *songs = [NSMutableArray array];
     NSUInteger start = 0, count = [_sorted count];
     for (NSUInteger i = 1; i <= count; i++) {
         MZAlbum *album = [_sorted[start] album];
         if (i < count && album && [album isEqual:[_sorted[i] album]]) continue;
-        [albums addObject:[NSValue valueWithRange:NSMakeRange(start, i - start)]];
-        start = i;
+        NSUInteger first = [songs count];
+        for (; start < i; start++) [songs addObject:@(start)];
+        while ([songs count] < first + MZAlbumRows) [songs addObject:@-1];
+        [albums addObject:[NSValue valueWithRange:NSMakeRange(first, [songs count] - first)]];
     }
     _albums = albums;
+    _songs = songs;
+}
+
+- (NSInteger)rowCount { return [_songs ?: _sorted count]; }
+
+/// The index in `_sorted`, or -1 if there is no song.
+- (NSInteger)songInRow:(NSInteger)row {
+    if (row < 0 || row >= [self rowCount]) return -1;
+    return _songs ? [_songs[row] integerValue] : row;
+}
+
+- (MZTrack *)trackInRow:(NSInteger)row {
+    NSInteger song = [self songInRow:row];
+    return song >= 0 ? _sorted[song] : nil;
+}
+
+- (NSArray *)tracksInRows:(NSIndexSet *)rows {
+    NSMutableArray *tracks = [NSMutableArray array];
+    [rows enumerateIndexesUsingBlock:^(NSUInteger row, BOOL *stop) {
+        MZTrack *track = [self trackInRow:row];
+        if (track) [tracks addObject:track];
+    }];
+    return tracks;
 }
 
 - (void)sortTracks {
@@ -302,15 +336,13 @@ static const CGFloat MZAlbumCover = 88;
     _sorted = descriptor.ascending ? sorted : [[sorted reverseObjectEnumerator] allObjects];
 }
 
-- (NSArray *)selection {
-    NSIndexSet *rows = [_table selectedRowIndexes];
-    return [rows count] && [rows lastIndex] < [_sorted count] ? [_sorted objectsAtIndexes:rows] : @[];
-}
+- (NSArray *)selection { return [self tracksInRows:[_table selectedRowIndexes]]; }
 
 - (MZTrack *)selectedTrack { return [[self selection] firstObject]; }
 
 - (void)select:(MZTrack *)track {
     NSUInteger row = track ? [_sorted indexOfObject:track] : NSNotFound;
+    if (row != NSNotFound && _songs) row = [_songs indexOfObject:@(row)];
     if (row == NSNotFound) return;
     [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
     // Not at the very edge.
@@ -334,11 +366,37 @@ static const CGFloat MZAlbumCover = 88;
 
 #pragma mark Albums
 
-- (NSRange)albumAt:(NSPoint)point {
+- (NSIndexSet *)albumAt:(NSPoint)point {
     NSInteger row = [_table rowAtPoint:point];
-    if (!_hasCovers || row < 0 || [_table columnAtPoint:point] != [_table columnWithIdentifier:@"cover"]) return NSMakeRange(0, 0);
-    for (NSValue *album in _albums) if (NSLocationInRange(row, [album rangeValue])) return [album rangeValue];
-    return NSMakeRange(0, 0);
+    if (!_hasCovers || row < 0 || [_table columnAtPoint:point] != [_table columnWithIdentifier:@"cover"]) return nil;
+    for (NSValue *album in _albums) {
+        if (!NSLocationInRange(row, [album rangeValue])) continue;
+        return [[NSIndexSet indexSetWithIndexesInRange:[album rangeValue]] indexesPassingTest:^BOOL(NSUInteger index, BOOL *stop) {
+            return [self songInRow:index] >= 0;
+        }];
+    }
+    return nil;
+}
+
+/// The keys jump over empty rows, and clicks do not select them.
+- (NSIndexSet *)tableView:(NSTableView *)table selectionIndexesForProposedSelection:(NSIndexSet *)proposed {
+    if (!_songs) return proposed;
+    NSMutableIndexSet *rows = [NSMutableIndexSet indexSet];
+    [proposed enumerateIndexesUsingBlock:^(NSUInteger row, BOOL *stop) { if ([self songInRow:row] >= 0) [rows addIndex:row]; }];
+    NSEvent *event = [NSApp currentEvent];
+    if ([rows count] == [proposed count] || [event type] != NSKeyDown) return rows;
+    NSString *keys = [event charactersIgnoringModifiers];
+    unichar key = [keys length] ? [keys characterAtIndex:0] : 0;
+    if (key != NSUpArrowFunctionKey && key != NSDownArrowFunctionKey) return rows;
+    BOOL isExtending = [rows count] > 0;
+    if (isExtending && ![rows isEqualToIndexSet:[table selectedRowIndexes]]) return rows;
+    NSInteger step = key == NSUpArrowFunctionKey ? -1 : 1, row = step < 0 ? [proposed firstIndex] : [proposed lastIndex];
+    while (row >= 0 && row < [self rowCount] && [self songInRow:row] < 0) row += step;
+    if ([self songInRow:row] < 0) return [table selectedRowIndexes];
+    [rows addIndex:row];
+    // After the table has scrolled to the empty one.
+    dispatch_async(dispatch_get_main_queue(), ^{ [table scrollRowToVisible:row]; });
+    return rows;
 }
 
 /// Covers the empty cells of the column, as a cell cannot be higher than its row.
@@ -351,23 +409,21 @@ static const CGFloat MZAlbumCover = 88;
         NSRange album = [value rangeValue];
         if (NSMaxRange(album) <= rows.location) continue;
         if (album.location >= NSMaxRange(rows)) break;
-        if (NSMaxRange(album) > [_sorted count]) break;
         NSRect rect = NSUnionRect([_table rectOfRow:album.location], [_table rectOfRow:NSMaxRange(album) - 1]);
         [[NSColor colorWithCalibratedWhite:0.82 alpha:1] set];
         NSRectFill(NSMakeRect(NSMinX(dirtyRect), NSMaxY(rect) - 1, NSWidth(dirtyRect), 1));
         rect.origin.x = NSMinX(column);
         rect.size.width = NSWidth(column) - 1;
         if (!NSIntersectsRect(rect, dirtyRect)) continue;
-        [self drawAlbum:_sorted[album.location] rows:album.length in:rect];
+        [self drawAlbum:[self trackInRow:album.location] in:rect];
     }
 }
 
-- (void)drawAlbum:(MZTrack *)track rows:(NSUInteger)rows in:(NSRect)rect {
+- (void)drawAlbum:(MZTrack *)track in:(NSRect)rect {
     [[NSColor controlBackgroundColor] set];
     NSRectFill(NSMakeRect(NSMinX(rect), NSMinY(rect), NSWidth(rect), NSHeight(rect) - 1));
-    // Few songs only have space for a small cover, which then is next to the text.
-    CGFloat size = MIN(MZAlbumCover, NSHeight(rect) - 4), scale = [_table.window backingScaleFactor] ?: 1;
-    NSRect cover = NSMakeRect(NSMinX(rect) + 4 + MZAlbumCover - size, NSMinY(rect) + (rows > 4 ? 4 : 1), size, size);
+    CGFloat scale = [_table.window backingScaleFactor] ?: 1;
+    NSRect cover = NSMakeRect(NSMinX(rect) + 4, NSMinY(rect) + 4, MZAlbumCover, MZAlbumCover);
     __weak MZTrackTable *weakSelf = self;
     NSImage *image = [[MZImages shared] imageForURL:[track imageURLForPixels:MZAlbumCover * scale] size:MZAlbumCover scale:scale
                                          completion:^(NSImage *loaded) {
@@ -381,12 +437,9 @@ static const CGFloat MZAlbumCover = 88;
     NSString *artist = [track.album.artistNames length] ? track.album.artistNames : track.artistNames;
     MZDrawText([track.album.name length] ? track.album.name : track.name, NSMakeRect(left, NSMinY(rect) + 1, width, 16),
                [NSFont boldSystemFontOfSize:12], [NSColor controlTextColor], NSLeftTextAlignment);
-    if (rows < 2) return;
     NSColor *gray = [NSColor colorWithCalibratedWhite:0.35 alpha:1];
     MZDrawText(artist, NSMakeRect(left, NSMinY(rect) + 19, width, 16), [NSFont systemFontOfSize:12], gray, NSLeftTextAlignment);
-    if (rows > 2) {
-        MZDrawText(track.album.year ?: @"", NSMakeRect(left, NSMinY(rect) + 38, width, 15), [NSFont systemFontOfSize:11], gray, NSLeftTextAlignment);
-    }
+    MZDrawText(track.album.year ?: @"", NSMakeRect(left, NSMinY(rect) + 38, width, 15), [NSFont systemFontOfSize:11], gray, NSLeftTextAlignment);
 }
 
 #pragma mark Actions
@@ -394,14 +447,15 @@ static const CGFloat MZAlbumCover = 88;
 - (void)play { [self playRow:0]; }
 
 - (void)playRow:(NSInteger)row {
-    if (row < 0 || row >= (NSInteger)[_sorted count] || [_sorted[row] isUnavailable]) {
+    NSInteger song = [self songInRow:row];
+    if (song < 0 || [_sorted[song] isUnavailable]) {
         NSBeep();
         return;
     }
-    [[MZPlayer shared] play:_sorted at:row context:self.context];
+    [[MZPlayer shared] play:_sorted at:song context:self.context];
 }
 
-- (void)doubleClick:(id)sender { if ([_table clickedRow] >= 0) [self playRow:[_table clickedRow]]; }
+- (void)doubleClick:(id)sender { if ([self songInRow:[_table clickedRow]] >= 0) [self playRow:[_table clickedRow]]; }
 - (void)playSelection { [self playRow:[_table selectedRow]]; }
 
 - (void)deleteSelection {
@@ -412,11 +466,11 @@ static const CGFloat MZAlbumCover = 88;
 
 #pragma mark Table
 
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return [_sorted count]; }
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return [self rowCount]; }
 
 - (id)tableView:(NSTableView *)table objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    if (row >= (NSInteger)[_sorted count]) return nil;
-    MZTrack *track = _sorted[row];
+    MZTrack *track = [self trackInRow:row];
+    if (!track) return nil;
     NSString *key = column.identifier;
     if ([key isEqual:@"cover"]) return @"";
     if ([key isEqual:@"name"]) return track.name;
@@ -434,8 +488,8 @@ static const CGFloat MZAlbumCover = 88;
 }
 
 - (void)tableView:(NSTableView *)table willDisplayCell:(id)cell forTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    if (![cell isKindOfClass:[MZTextCell class]] || row >= (NSInteger)[_sorted count]) return;
-    MZTrack *track = _sorted[row];
+    if (![cell isKindOfClass:[MZTextCell class]]) return;
+    MZTrack *track = [self trackInRow:row];
     BOOL isName = [column.identifier isEqual:@"name"];
     [cell setShowsExplicit:isName && track.isExplicit];
     BOOL isDark = [cell backgroundStyle] == NSBackgroundStyleDark;
@@ -455,16 +509,17 @@ static const CGFloat MZAlbumCover = 88;
 }
 
 - (NSString *)tableView:(NSTableView *)table typeSelectStringForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    return [column.identifier isEqual:@"name"] ? [_sorted[row] name] : nil;
+    return [column.identifier isEqual:@"name"] ? [[self trackInRow:row] name] : nil;
 }
 
 - (NSString *)tableView:(NSTableView *)table toolTipForCell:(NSCell *)cell rect:(NSRectPointer)rect tableColumn:(NSTableColumn *)column
                     row:(NSInteger)row mouseLocation:(NSPoint)location {
-    return row < (NSInteger)[_sorted count] && [_sorted[row] isUnavailable] ? @"Spotify does not offer this in your country." : @"";
+    return [[self trackInRow:row] isUnavailable] ? @"Spotify does not offer this in your country." : @"";
 }
 
 - (BOOL)tableView:(NSTableView *)table writeRowsWithIndexes:(NSIndexSet *)rows toPasteboard:(NSPasteboard *)pasteboard {
-    NSArray *tracks = [_sorted objectsAtIndexes:rows];
+    NSArray *tracks = [self tracksInRows:rows];
+    if (![tracks count]) return NO;
     [pasteboard declareTypes:@[MZTracksPasteboardType, NSPasteboardTypeString] owner:nil];
     [pasteboard setPropertyList:[tracks valueForKey:@"JSON"] forType:MZTracksPasteboardType];
     [pasteboard setString:[[tracks valueForKey:@"link"] componentsJoinedByString:@"\n"] forType:NSPasteboardTypeString];

@@ -59,20 +59,20 @@ static const CGFloat MZTimeWidth = 44;
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     CGFloat height = NSHeight(self.bounds), left = [self coverSize] + 5, right = NSWidth(self.bounds) - MZSide;
-    [_shuffle setFrameOrigin:NSMakePoint(left, height - 21)];
-    [_repeat setFrameOrigin:NSMakePoint(right, height - 21)];
-    [_heart setFrameOrigin:NSMakePoint(right - 20, height - 21)];
+    [_shuffle setFrameOrigin:NSMakePoint(left, height - 20)];
+    [_repeat setFrameOrigin:NSMakePoint(right, height - 20)];
+    [_heart setFrameOrigin:NSMakePoint(right - 20, height - 20)];
 }
 
 /// From the cover to the right edge.
 - (NSRect)textRect {
     CGFloat left = [self coverSize] + 5 + MZSide;
-    return NSMakeRect(left, 16, MAX(10, NSWidth(self.bounds) - left - MZSide - 24), NSHeight(self.bounds) - 18);
+    return NSMakeRect(left, 12, MAX(10, NSWidth(self.bounds) - left - MZSide - 24), NSHeight(self.bounds) - 14);
 }
 
 - (NSRect)barRect {
     CGFloat left = [self coverSize] + 5 + MZTimeWidth;
-    return NSMakeRect(left, 6, MAX(10, NSWidth(self.bounds) - left - MZTimeWidth - 5), 6);
+    return NSMakeRect(left, 4, MAX(10, NSWidth(self.bounds) - left - MZTimeWidth - 5), 5);
 }
 
 #pragma mark State
@@ -123,7 +123,7 @@ static const CGFloat MZTimeWidth = 44;
 }
 
 - (void)positionDidChange {
-    NSRect rect = NSMakeRect([self coverSize] + 2, 1, NSWidth(self.bounds), 16);
+    NSRect rect = NSMakeRect([self coverSize] + 2, 1, NSWidth(self.bounds), 11);
     [self setNeedsDisplayInRect:rect];
 }
 
@@ -166,12 +166,12 @@ static const CGFloat MZTimeWidth = 44;
 
 - (void)drawTitle:(MZTrack *)track in:(NSRect)rect {
     NSColor *dark = [NSColor colorWithCalibratedWhite:0.12 alpha:1], *light = [NSColor colorWithCalibratedWhite:0.36 alpha:1];
-    CGFloat middle = NSMinY(rect) + floor(NSHeight(rect) / 2) - 1;
-    MZDrawText(track.name, NSMakeRect(NSMinX(rect), middle, NSWidth(rect), 16), [NSFont boldSystemFontOfSize:12], dark, NSCenterTextAlignment);
+    CGFloat middle = NSMinY(rect) + 13;
+    MZDrawText(track.name, NSMakeRect(NSMinX(rect), middle, NSWidth(rect), 14), [NSFont boldSystemFontOfSize:11], dark, NSCenterTextAlignment);
     NSString *artist = track.artistNames, *album = track.album.name;
     NSString *line = [artist length] && [album length] ? [NSString stringWithFormat:@"%@ \u2014 %@", artist, album]
         : [artist length] ? artist : album ?: @"";
-    MZDrawText(line, NSMakeRect(NSMinX(rect), middle - 15, NSWidth(rect), 15), [NSFont systemFontOfSize:11], light, NSCenterTextAlignment);
+    MZDrawText(line, NSMakeRect(NSMinX(rect), middle - 13, NSWidth(rect), 14), [NSFont systemFontOfSize:11], light, NSCenterTextAlignment);
 }
 
 - (void)drawPosition:(MZPlayer *)player {
@@ -181,16 +181,16 @@ static const CGFloat MZTimeWidth = 44;
     NSFont *font = [NSFont systemFontOfSize:9];
     if (player.state == MZPlaybackLoading) {
         // In place of the bar, as there is no position yet.
-        MZDrawText(@"Loading\u2026", NSMakeRect(NSMinX(bar), 3, NSWidth(bar), 12), font, color, NSCenterTextAlignment);
+        MZDrawText(@"Loading\u2026", NSMakeRect(NSMinX(bar), 1, NSWidth(bar), 11), font, color, NSCenterTextAlignment);
         return;
     }
     NSString *elapsed = MZFormatTime(position);
     NSString *remaining = duration <= 0 ? @"" : _showsDuration ? MZFormatTime(duration)
         : [@"-" stringByAppendingString:MZFormatTime(ceil(duration - position))];
-    MZDrawText(elapsed, NSMakeRect(NSMinX(bar) - MZTimeWidth, 3, MZTimeWidth - 6, 12), font, color, NSRightTextAlignment);
-    MZDrawText(remaining, NSMakeRect(NSMaxX(bar) + 6, 3, MZTimeWidth - 6, 12), font, color, NSLeftTextAlignment);
+    MZDrawText(elapsed, NSMakeRect(NSMinX(bar) - MZTimeWidth, 1, MZTimeWidth - 6, 11), font, color, NSRightTextAlignment);
+    MZDrawText(remaining, NSMakeRect(NSMaxX(bar) + 6, 1, MZTimeWidth - 6, 11), font, color, NSLeftTextAlignment);
 
-    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:bar xRadius:3 yRadius:3];
+    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:bar xRadius:2.5 yRadius:2.5];
     [[NSColor colorWithCalibratedWhite:0.80 alpha:1] set];
     [track fill];
     if (duration <= 0) return;
@@ -233,7 +233,7 @@ static const CGFloat MZTimeWidth = 44;
     NSRect bar = [self barRect];
     if (point.x < [self coverSize]) {
         [MZActions showCurrentTrack];
-    } else if (point.y > 16) {
+    } else if (point.y > 13) {
         if ([event clickCount] == 2) [MZActions showCurrentTrack];
     } else if (point.x > NSMaxX(bar) + 4) {
         _showsDuration = !_showsDuration;

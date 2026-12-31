@@ -10,6 +10,7 @@
 #import "MZPlayer.h"
 #import "MZDisplay.h"
 #import "MZPreferences.h"
+#import "MZToolbarBar.h"
 #import "MZTransport.h"
 #import "MZUtil.h"
 
@@ -78,8 +79,26 @@ static void MZDrawPicture(NSString *name, NSView *view) {
 @end
 
 static NSView *MZToolbarView(NSWindow *window, NSString *identifier) {
-    for (NSToolbarItem *item in window.toolbar.items) if ([item.itemIdentifier isEqual:identifier]) return item.view;
-    return nil;
+    return [[[window.toolbar.items firstObject] view] valueForKey:identifier];
+}
+
+/// Compares the toolbar with iTunes, from the edges of the window.
+static void MZTestSpacing(NSWindow *window) {
+    CGFloat width = NSWidth(window.frame);
+    NSMutableArray *edges = [NSMutableArray array];
+    CGFloat last = 0;
+    BOOL isInOrder = YES;
+    for (NSString *name in @[@"transport", @"volume", @"display", @"views", @"search"]) {
+        NSView *view = MZToolbarView(window, name);
+        NSRect rect = [view convertRect:view.bounds toView:nil];
+        isInOrder = isInOrder && NSMinX(rect) >= last && NSWidth(rect) > 90;
+        last = NSMaxX(rect);
+        [edges addObject:NSStringFromRect(rect)];
+    }
+    printf("toolbar at %g: %s\n", width, [[edges componentsJoinedByString:@" "] UTF8String]);
+    NSRect display = NSRectFromString(edges[2]);
+    MZExpect(fabs(NSMidX(display) - width / 2) <= 1, @"has the display in the middle of the window");
+    MZExpect(isInOrder && last <= width - 24 && [window.toolbar.visibleItems count] == 1, @"has space for everything in the toolbar");
 }
 
 static NSEvent *MZMouse(NSEventType type, NSView *view, CGFloat x) {
@@ -222,7 +241,40 @@ static void MZTestViews(MZMainWindow *main) {
     MZShowAs(main, MZViewCoverFlow);
     [main goBack:nil];
     MZExpect(MZFind(page, NSClassFromString(@"MZFlowView")) != nil, @"shows all playlists in the same way");
+    // Albums with few songs.
+    MZShowAs(main, MZViewAlbumList);
+    MZPicture(@"27-album-list-playlist", window);
+    songs = MZFind(page, [NSTableView class]);
+    id<NSTableViewDelegate> delegate = songs.delegate;
+    NSInteger empty = -1;
+    NSUInteger filled = 0;
+    for (NSInteger i = 0; i < [songs numberOfRows]; i++) {
+        NSString *name = [songs.dataSource tableView:songs objectValueForTableColumn:[songs tableColumnWithIdentifier:@"name"] row:i];
+        if (name) filled++;
+        else if (empty < 0) empty = i;
+    }
+    MZExpect(empty > 0 && filled == [[[MZLibrary shared] cachedTracksOf:[[MZLibrary shared] itemsOf:MZLibraryPlaylists][0]] count],
+             @"has space for the cover next to few songs");
+    MZExpect([[delegate tableView:songs selectionIndexesForProposedSelection:[NSIndexSet indexSetWithIndex:empty]] count] == 0,
+             @"does not select an empty row");
+    [window makeFirstResponder:songs];
+    [songs selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    unichar down = NSDownArrowFunctionKey;
+    NSString *key = [NSString stringWithCharacters:&down length:1];
+    for (NSUInteger i = 1; i < filled; i++) {
+        [NSApp postEvent:[NSEvent keyEventWithType:NSKeyDown location:NSZeroPoint modifierFlags:NSNumericPadKeyMask | NSFunctionKeyMask timestamp:0
+            windowNumber:window.windowNumber context:nil characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:125] atStart:NO];
+    }
+    MZPause(1);
+    NSInteger lastSong = [songs numberOfRows] - 1;
+    while (lastSong > 0 && ![songs.dataSource tableView:songs objectValueForTableColumn:[songs tableColumnWithIdentifier:@"name"] row:lastSong]) lastSong--;
+    printf("row %ld of %ld, last song %ld\n", (long)[songs selectedRow], (long)[songs numberOfRows], (long)lastSong);
+    MZExpect([songs selectedRow] == lastSong, @"goes from song to song with the keys");
     MZShowAs(main, MZViewList);
+
+    [main toggleNowPlaying:nil];
+    MZPicture(@"28-no-cover", window);
+    [main toggleNowPlaying:nil];
     [main showSongs:nil];
 }
 
@@ -266,6 +318,19 @@ static void MZTour(void) {
     [player play:[library itemsOf:MZLibraryTracks] at:3 context:@"library:tracks"];
     MZExpect(player.state == MZPlaybackLoading, @"loads");
     MZDrawPicture(@"18-loading", MZToolbarView(window, @"display"));
+    NSRect normal = window.frame, wide = normal;
+    MZTestSpacing(window);
+    // As wide as the window of iTunes that was measured.
+    wide.size.width = 994;
+    [window setFrame:wide display:YES];
+    MZTestSpacing(window);
+    NSView *display = MZToolbarView(window, @"display");
+    NSRect rect = [display convertRect:display.bounds toView:nil];
+    MZExpect(fabs(NSMinX(rect) - 314.5) < 3 && fabs(NSMaxX(rect) - 681) < 3, @"has the display where iTunes has it");
+    wide.size.width = NSWidth(window.screen.visibleFrame);
+    [window setFrame:wide display:YES];
+    MZTestSpacing(window);
+    [window setFrame:normal display:YES];
 
     MZTestViews(main);
     [main showAlbums:nil];
@@ -287,7 +352,7 @@ static void MZTour(void) {
 
     [main focusSearch:nil];
     NSSearchField *field = nil;
-    for (NSToolbarItem *item in window.toolbar.items) if ([item.view isKindOfClass:[NSSearchField class]]) field = (NSSearchField *)item.view;
+    field = (NSSearchField *)MZToolbarView(window, @"search");
     field.stringValue = @"Serenade";
     [NSApp sendAction:field.action to:field.target from:field];
     MZPicture(@"11-search", window);
@@ -308,7 +373,8 @@ static void MZTour(void) {
     [main showSongs:nil];
     [window setFrame:NSMakeRect(100, 100, window.minSize.width, window.minSize.height) display:YES];
     MZPicture(@"15-small", window);
-    MZExpect([window.toolbar.visibleItems count] == [window.toolbar.items count], @"shows the whole toolbar in a small window");
+    MZTestSpacing(window);
+    MZPicture(@"26-small-playing", window);
 
     NSMenu *controls = [[NSApp mainMenu] itemWithTitle:@"Controls"].submenu;
     [controls update];

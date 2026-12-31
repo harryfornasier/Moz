@@ -82,6 +82,7 @@ static NSString *MZKey(unichar key) { return [NSString stringWithCharacters:&key
         MZItemIn(view, modes[i], @selector(selectViewFromMenu:), key, command | NSAlternateKeyMask).tag = i;
     }
     MZItemIn(view, @"Show Column Browser", @selector(toggleBrowser:), @"b", command);
+    MZItemIn(view, @"Hide Now Playing", @selector(toggleNowPlaying:), @"g", command);
     [view addItem:[NSMenuItem separatorItem]];
     MZItemIn(view, @"Back", @selector(goBack:), @"[", command);
     MZItemIn(view, @"Forward", @selector(goForward:), @"]", command);
