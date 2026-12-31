@@ -82,7 +82,7 @@ static const CGFloat MZHeaderHeight = 144;
     for (NSButton *button in @[_play, _shuffle, _save]) {
         [button sizeToFit];
         CGFloat width = MAX(76, NSWidth(button.frame) + 8);
-        button.frame = NSMakeRect(x, MZHeaderHeight - 16 - 24, width, 24);
+        button.frame = NSMakeRect(x, MZHeaderHeight - 16 - NSHeight(button.frame), width, NSHeight(button.frame));
         x += width + 8;
     }
     self.needsDisplay = YES;

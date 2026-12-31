@@ -179,8 +179,12 @@ static const CGFloat MZTimeWidth = 44;
     NSTimeInterval duration = player.duration, position = _dragged >= 0 ? _dragged : player.position;
     NSColor *color = [NSColor colorWithCalibratedWhite:0.36 alpha:1];
     NSFont *font = [NSFont systemFontOfSize:9];
-    BOOL isLoading = player.state == MZPlaybackLoading;
-    NSString *elapsed = isLoading ? @"" : MZFormatTime(position);
+    if (player.state == MZPlaybackLoading) {
+        // In place of the bar, as there is no position yet.
+        MZDrawText(@"Loading\u2026", NSMakeRect(NSMinX(bar), 3, NSWidth(bar), 12), font, color, NSCenterTextAlignment);
+        return;
+    }
+    NSString *elapsed = MZFormatTime(position);
     NSString *remaining = duration <= 0 ? @"" : _showsDuration ? MZFormatTime(duration)
         : [@"-" stringByAppendingString:MZFormatTime(ceil(duration - position))];
     MZDrawText(elapsed, NSMakeRect(NSMinX(bar) - MZTimeWidth, 3, MZTimeWidth - 6, 12), font, color, NSRightTextAlignment);
@@ -189,10 +193,6 @@ static const CGFloat MZTimeWidth = 44;
     NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:bar xRadius:3 yRadius:3];
     [[NSColor colorWithCalibratedWhite:0.80 alpha:1] set];
     [track fill];
-    if (isLoading) {
-        MZDrawText(@"Loading\u2026", NSMakeRect(NSMinX(bar), 2, NSWidth(bar), 13), font, color, NSCenterTextAlignment);
-        return;
-    }
     if (duration <= 0) return;
     CGFloat x = NSMinX(bar) + NSWidth(bar) * MIN(MAX(position / duration, 0), 1);
     [NSGraphicsContext saveGraphicsState];

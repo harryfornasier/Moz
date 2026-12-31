@@ -7,13 +7,17 @@
 #import "MZPlayer.h"
 #import "MZSidebar.h"
 #import "MZSoloist.h"
+#import "MZTransport.h"
 #import "MZUpNext.h"
 #import "MZUtil.h"
 
-static const CGFloat MZBarHeight = 30;
+static const CGFloat MZBarHeight = 32;
 static const CGFloat MZBannerHeight = 40;
 static const CGFloat MZStatusHeight = 23;
 static const NSUInteger MZHistoryLimit = 40;
+
+/// Where a control has to be in the bar, which has a line at its bottom.
+static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 - NSHeight(view.frame)) / 2); }
 
 /// The bar, the banner and the page.
 @interface MZContentView : NSView
@@ -48,8 +52,9 @@ static const NSUInteger MZHistoryLimit = 40;
     NSSplitView *_split;
     NSSegmentedControl *_navigation, *_tabs;
     NSTextField *_title, *_status;
-    MZGlyphButton *_play, *_upNextButton;
-    NSSlider *_volume;
+    MZRoundButton *_play;
+    NSButton *_upNextButton;
+    MZVolumeSlider *_volume;
     NSSearchField *_search;
     MZUpNext *_upNext;
 
@@ -119,20 +124,25 @@ static const NSUInteger MZHistoryLimit = 40;
     [_content addSubview:_content.bar];
     [_content addSubview:_content.banner];
 
-    _navigation = [[NSSegmentedControl alloc] initWithFrame:NSMakeRect(8, 4, 56, 22)];
+    _navigation = [[NSSegmentedControl alloc] initWithFrame:NSZeroRect];
     _navigation.segmentCount = 2;
-    _navigation.segmentStyle = NSSegmentStyleTexturedRounded;
+    // The rounded style has the wrong size for what it looks like, see NSSegmentedControl.h.
+    _navigation.segmentStyle = NSSegmentStyleTexturedSquare;
     [[_navigation cell] setTrackingMode:NSSegmentSwitchTrackingMomentary];
     [_navigation setImage:[NSImage imageNamed:NSImageNameGoLeftTemplate] forSegment:0];
     [_navigation setImage:[NSImage imageNamed:NSImageNameGoRightTemplate] forSegment:1];
+    [_navigation setWidth:27 forSegment:0];
+    [_navigation setWidth:27 forSegment:1];
+    [_navigation sizeToFit];
+    [_navigation setFrameOrigin:NSMakePoint(8, MZCenterInBar(_navigation))];
     [[_navigation cell] setToolTip:@"Back" forSegment:0];
     [[_navigation cell] setToolTip:@"Forward" forSegment:1];
     _navigation.target = self;
     _navigation.action = @selector(navigate:);
     [_content.bar addSubview:_navigation];
 
-    _tabs = [[NSSegmentedControl alloc] initWithFrame:NSMakeRect(500, 4, 300, 22)];
-    _tabs.segmentStyle = NSSegmentStyleTexturedRounded;
+    _tabs = [[NSSegmentedControl alloc] initWithFrame:NSZeroRect];
+    _tabs.segmentStyle = NSSegmentStyleTexturedSquare;
     _tabs.autoresizingMask = NSViewMinXMargin;
     _tabs.target = self;
     _tabs.action = @selector(selectTab:);
@@ -185,24 +195,26 @@ static const NSUInteger MZHistoryLimit = 40;
     NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:identifier];
     NSSize size = NSZeroSize, maximum = NSZeroSize;
     if ([identifier isEqual:@"transport"]) {
-        size = NSMakeSize(112, 44);
+        size = NSMakeSize(110, 44);
         NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
-        [view addSubview:[MZGlyphButton buttonWithIcon:MZIconPrevious size:20 frame:NSMakeRect(0, 4, 34, 36) target:self
-                                                action:@selector(previousTrack:) toolTip:@"Previous"]];
-        _play = [MZGlyphButton buttonWithIcon:MZIconPlay size:27 frame:NSMakeRect(36, 2, 40, 40) target:self
-                                       action:@selector(playPause:) toolTip:@"Play"];
+        NSSize small = [MZRoundButton sizeForDiameter:31], large = [MZRoundButton sizeForDiameter:37];
+        [view addSubview:[MZRoundButton buttonWithIcon:MZIconPrevious size:0 frame:NSMakeRect(1, 6, small.width, small.height)
+                                                target:self action:@selector(previousTrack:) toolTip:@"Previous"]];
+        _play = [MZRoundButton buttonWithIcon:MZIconPlay size:0 frame:NSMakeRect(36, 3, large.width, large.height)
+                                       target:self action:@selector(playPause:) toolTip:@"Play"];
         [view addSubview:_play];
-        [view addSubview:[MZGlyphButton buttonWithIcon:MZIconNext size:20 frame:NSMakeRect(78, 4, 34, 36) target:self
-                                                action:@selector(nextTrack:) toolTip:@"Next"]];
+        [view addSubview:[MZRoundButton buttonWithIcon:MZIconNext size:0 frame:NSMakeRect(77, 6, small.width, small.height)
+                                                target:self action:@selector(nextTrack:) toolTip:@"Next"]];
         item.view = view;
         item.label = @"Playback";
     } else if ([identifier isEqual:@"volume"]) {
-        size = NSMakeSize(122, 44);
+        size = NSMakeSize(140, 44);
         NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
-        [view addSubview:[MZGlyphButton buttonWithIcon:MZIconVolumeLow size:13 frame:NSMakeRect(0, 13, 18, 18) target:self
-                                                action:@selector(mute:) toolTip:@"Mute"]];
-        _volume = [[NSSlider alloc] initWithFrame:NSMakeRect(18, 14, 84, 16)];
-        [[_volume cell] setControlSize:NSSmallControlSize];
+        MZSpeakerButton *low = [MZSpeakerButton buttonWithIcon:MZIconVolumeLow size:0 frame:NSMakeRect(2, 13, 13, 18) target:self
+                                                        action:@selector(mute:) toolTip:@"Mute"];
+        low.waves = 1;
+        [view addSubview:low];
+        _volume = [[MZVolumeSlider alloc] initWithFrame:NSMakeRect(16, 11, 106, 22)];
         _volume.minValue = 0;
         _volume.maxValue = 1;
         _volume.continuous = YES;
@@ -210,8 +222,10 @@ static const NSUInteger MZHistoryLimit = 40;
         _volume.action = @selector(changeVolume:);
         _volume.toolTip = @"Volume";
         [view addSubview:_volume];
-        [view addSubview:[MZGlyphButton buttonWithIcon:MZIconVolumeHigh size:13 frame:NSMakeRect(103, 13, 18, 18) target:self
-                                                action:@selector(fullVolume:) toolTip:@"Full Volume"]];
+        MZSpeakerButton *high = [MZSpeakerButton buttonWithIcon:MZIconVolumeHigh size:0 frame:NSMakeRect(123, 13, 16, 18) target:self
+                                                         action:@selector(fullVolume:) toolTip:@"Full Volume"];
+        high.waves = 3;
+        [view addSubview:high];
         item.view = view;
         item.label = @"Volume";
     } else if ([identifier isEqual:@"display"]) {
@@ -220,9 +234,18 @@ static const NSUInteger MZHistoryLimit = 40;
         item.view = [[MZDisplay alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
         item.label = @"Now Playing";
     } else if ([identifier isEqual:@"upnext"]) {
-        size = NSMakeSize(34, 44);
-        _upNextButton = [MZGlyphButton buttonWithIcon:MZIconQueue size:17 frame:NSMakeRect(0, 0, size.width, size.height) target:self
-                                               action:@selector(showUpNext:) toolTip:@"Up Next"];
+        _upNextButton = [[NSButton alloc] initWithFrame:NSZeroRect];
+        _upNextButton.bezelStyle = NSTexturedRoundedBezelStyle;
+        _upNextButton.title = @"";
+        _upNextButton.image = MZIconImage(MZIconQueue, 14);
+        _upNextButton.imagePosition = NSImageOnly;
+        _upNextButton.target = self;
+        _upNextButton.action = @selector(showUpNext:);
+        _upNextButton.toolTip = @"Up Next";
+        [[_upNextButton cell] accessibilitySetOverrideValue:@"Up Next" forAttribute:NSAccessibilityDescriptionAttribute];
+        [_upNextButton sizeToFit];
+        size = NSMakeSize(38, NSHeight(_upNextButton.frame));
+        [_upNextButton setFrameSize:size];
         item.view = _upNextButton;
         item.label = @"Up Next";
     } else if ([identifier isEqual:@"search"]) {
@@ -357,9 +380,10 @@ static const NSUInteger MZHistoryLimit = 40;
     if (notification && [notification object] != _page) return;
     CGFloat width = NSWidth(_content.bar.bounds);
     CGFloat right = [_tabs isHidden] ? width - 8 : width - NSWidth(_tabs.frame) - 8;
-    [_tabs setFrameOrigin:NSMakePoint(right, 4)];
+    [_tabs setFrameOrigin:NSMakePoint(right, MZCenterInBar(_tabs))];
     _title.stringValue = _page.title ?: @"";
-    _title.frame = NSMakeRect(74, 6, MAX(20, right - 84), 17);
+    CGFloat left = NSMaxX(_navigation.frame) + 10;
+    _title.frame = NSMakeRect(left, 7, MAX(20, right - left - 10), 17);
     _title.autoresizingMask = NSViewWidthSizable;
     _status.stringValue = _page.status ?: @"";
     [_navigation setEnabled:_position > 0 forSegment:0];
@@ -447,7 +471,7 @@ static const NSUInteger MZHistoryLimit = 40;
     _play.toolTip = isPlaying ? @"Pause" : @"Play";
     [[_play cell] accessibilitySetOverrideValue:_play.toolTip forAttribute:NSAccessibilityDescriptionAttribute];
     // Not while the user drags it.
-    if (![[_volume cell] isHighlighted]) _volume.doubleValue = player.volume;
+    if (!_volume.isTracking) _volume.doubleValue = player.volume;
     self.window.title = player.track ? [NSString stringWithFormat:@"%@ \u2014 %@", player.track.name, player.track.artistNames] : @"Moz";
     if (player.state == MZPlaybackPlaying) [self hideProblem];
 }

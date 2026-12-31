@@ -6,7 +6,9 @@
 #import "MZLibrary.h"
 #import "MZMainWindow.h"
 #import "MZPlayer.h"
+#import "MZDisplay.h"
 #import "MZPreferences.h"
+#import "MZTransport.h"
 #import "MZUtil.h"
 
 static NSString *MZOutput;
@@ -50,6 +52,77 @@ static id MZFind(NSView *view, Class class) {
     return nil;
 }
 
+/// A view as on a Retina display, whatever the display here is.
+static void MZDrawPicture(NSString *name, NSView *view) {
+    NSSize size = view.bounds.size;
+    NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:size.width * 2 pixelsHigh:size.height * 2
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    image.size = size;
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:image];
+    NSString *path = [MZOutput stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]];
+    BOOL isWritten = [[image representationUsingType:NSPNGFileType properties:@{}] writeToFile:path atomically:YES];
+    MZExpect(isWritten, [@"picture of " stringByAppendingString:name]);
+}
+
+/// The toolbar of Mavericks, which newer systems do not have.
+@interface MZOldToolbar : NSView
+@end
+
+@implementation MZOldToolbar
+- (void)drawRect:(NSRect)dirtyRect {
+    [[[NSGradient alloc] initWithStartingColor:[NSColor colorWithDeviceWhite:0.69 alpha:1]
+                                   endingColor:[NSColor colorWithDeviceWhite:0.84 alpha:1]] drawInRect:self.bounds angle:90];
+}
+@end
+
+static NSView *MZToolbarView(NSWindow *window, NSString *identifier) {
+    for (NSToolbarItem *item in window.toolbar.items) if ([item.itemIdentifier isEqual:identifier]) return item.view;
+    return nil;
+}
+
+static NSEvent *MZMouse(NSEventType type, NSView *view, CGFloat x) {
+    NSPoint point = [view convertPoint:NSMakePoint(x, NSMidY(view.bounds)) toView:nil];
+    return [NSEvent mouseEventWithType:type location:point modifierFlags:0 timestamp:0 windowNumber:view.window.windowNumber
+                               context:nil eventNumber:0 clickCount:1 pressure:1];
+}
+
+/// Draws the transport and the volume like on Mavericks, and drags the knob.
+static void MZTestControls(NSWindow *window) {
+    MZVolumeSlider *slider = MZFind(MZToolbarView(window, @"volume"), [MZVolumeSlider class]);
+    double before = slider.doubleValue;
+    CGFloat width = NSWidth(slider.bounds);
+    [NSApp postEvent:MZMouse(NSLeftMouseDragged, slider, width / 2) atStart:NO];
+    [NSApp postEvent:MZMouse(NSLeftMouseUp, slider, width / 2) atStart:NO];
+    [slider mouseDown:MZMouse(NSLeftMouseDown, slider, 5)];
+    MZExpect(fabs([MZPlayer shared].volume - 0.5) < 0.01 && !slider.isTracking, @"drags the volume");
+    slider.doubleValue = 1;
+    [NSApp sendAction:slider.action to:slider.target from:slider];
+
+    MZOldToolbar *bar = [[MZOldToolbar alloc] initWithFrame:NSMakeRect(0, 0, 310, 48)];
+    NSArray *icons = @[@(MZIconPrevious), @(MZIconPlay), @(MZIconNext), @(MZIconPause)];
+    CGFloat x[] = {18, 53, 94, 0};
+    for (NSUInteger i = 0; i < 3; i++) {
+        NSSize size = [MZRoundButton sizeForDiameter:i == 1 ? 37 : 31];
+        [bar addSubview:[MZRoundButton buttonWithIcon:[icons[i] integerValue] size:0 frame:NSMakeRect(x[i], i == 1 ? 5 : 8, size.width, size.height)
+                                               target:nil action:NULL toolTip:@""]];
+    }
+    MZSpeakerButton *low = [MZSpeakerButton buttonWithIcon:MZIconVolumeLow size:0 frame:NSMakeRect(153, 15, 13, 18) target:nil action:NULL toolTip:@""];
+    MZSpeakerButton *high = [MZSpeakerButton buttonWithIcon:MZIconVolumeHigh size:0 frame:NSMakeRect(274, 15, 16, 18) target:nil action:NULL toolTip:@""];
+    low.waves = 1;
+    high.waves = 3;
+    MZVolumeSlider *volume = [[MZVolumeSlider alloc] initWithFrame:NSMakeRect(167, 13, 106, 22)];
+    volume.maxValue = volume.doubleValue = 1;
+    for (NSView *view in @[low, high, volume]) [bar addSubview:view];
+    MZDrawPicture(@"16-controls", bar);
+    // The second state of the controls.
+    volume.doubleValue = 0.4;
+    [(MZRoundButton *)bar.subviews[1] setIcon:MZIconPause];
+    [[(MZRoundButton *)bar.subviews[0] cell] setHighlighted:YES];
+    MZDrawPicture(@"17-controls-pressed", bar);
+    slider.doubleValue = before;
+    [NSApp sendAction:slider.action to:slider.target from:slider];
+}
+
 static void MZTour(void) {
     MZMainWindow *main = [MZMainWindow shared];
     NSWindow *window = main.window;
@@ -82,6 +155,14 @@ static void MZTour(void) {
     [player play:[library itemsOf:MZLibraryTracks] at:2 context:@"library:tracks"];
     MZExpect(MZWait(10, ^{ return (BOOL)(player.state == MZPlaybackPlaying); }), @"plays");
     MZPicture(@"04-songs", window);
+    MZTestControls(window);
+    NSSegmentedControl *navigation = MZFind(window.contentView, [NSSegmentedControl class]);
+    NSSize natural = [[navigation cell] cellSize];
+    MZExpect(NSHeight(navigation.frame) >= natural.height && NSWidth(navigation.frame) >= natural.width
+             && NSContainsRect(navigation.superview.bounds, navigation.frame), @"shows all of the buttons for going back and forward");
+    [player play:[library itemsOf:MZLibraryTracks] at:3 context:@"library:tracks"];
+    MZExpect(player.state == MZPlaybackLoading, @"loads");
+    MZDrawPicture(@"18-loading", MZToolbarView(window, @"display"));
 
     [main showAlbums:nil];
     MZPicture(@"05-albums", window);
