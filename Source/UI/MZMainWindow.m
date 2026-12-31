@@ -52,6 +52,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
 @implementation MZMainWindow {
     MZSidebar *_sidebar;
     MZNowPlaying *_nowPlaying;
+    MZDisplay *_display;
     MZContentView *_content;
     NSSplitView *_split;
     NSSegmentedControl *_navigation, *_tabs, *_views;
@@ -209,7 +210,8 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     MZToolbarBar *bar = [[MZToolbarBar alloc] initWithFrame:NSMakeRect(0, 0, 1000, height)];
     bar.transport = [self transportView];
     bar.volume = [self volumeView];
-    bar.display = [[MZDisplay alloc] initWithFrame:NSMakeRect(0, 0, 360, height)];
+    _display = [[MZDisplay alloc] initWithFrame:NSMakeRect(0, 0, 360, height)];
+    bar.display = _display;
     _views = [self viewsControl];
     bar.views = _views;
     _search = [self searchField];
@@ -429,6 +431,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
 - (void)selectTab:(id)sender { _page.tab = _tabs.selectedSegment; }
 - (void)selectView:(id)sender { _page.viewMode = _views.selectedSegment; }
 - (void)selectViewFromMenu:(NSMenuItem *)sender { _page.viewMode = sender.tag; }
+- (void)toggleVisualizer:(id)sender { _display.showsVisualizer = !_display.showsVisualizer; }
 - (void)toggleNowPlaying:(id)sender { _nowPlaying.showsCover = !_nowPlaying.showsCover; }
 - (void)toggleBrowser:(id)sender { _page.showsBrowser = !_page.showsBrowser; }
 
@@ -436,6 +439,10 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     if (item.action == @selector(selectViewFromMenu:)) {
         item.state = _page.viewMode == item.tag ? NSOnState : NSOffState;
         return [_page canShow:item.tag];
+    }
+    if (item.action == @selector(toggleVisualizer:)) {
+        item.title = _display.showsVisualizer ? @"Hide Visualizer" : @"Show Visualizer";
+        return [MZPlayer shared].soundPort != 0;
     }
     if (item.action == @selector(toggleNowPlaying:)) item.title = _nowPlaying.showsCover ? @"Hide Now Playing" : @"Show Now Playing";
     if (item.action == @selector(toggleBrowser:)) {

@@ -26,6 +26,8 @@ extern NSString *const MZSoloistDidChangeNotification;
 /// Keeps Soloist running in the background, once it is installed, and returns the address
 /// of its API.  Later calls return the same one.  Only for the main thread.
 - (NSString *)start;
+/// Of this Mac, where the machine sends what it plays.  0 before `start`.
+@property (nonatomic, readonly) int soundPort;
 /// Stops it for good.  This takes a few seconds, which nobody has to wait for.
 - (void)stop;
 /// Uses the preferences as they are now.

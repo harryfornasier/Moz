@@ -246,9 +246,9 @@ static struct sockaddr_in MZLocal(int port) {
 
 - (NSString *)start {
     if (_address) return _address;
-    // Both are open at the same time, so that they differ.
-    int ports[2], files[2];
-    for (int i = 0; i < 2; i++) {
+    // All are open at the same time, so that they differ.
+    int ports[3], files[3];
+    for (int i = 0; i < 3; i++) {
         struct sockaddr_in address = MZLocal(0);
         socklen_t length = sizeof address;
         files[i] = socket(AF_INET, SOCK_STREAM, 0);
@@ -256,10 +256,10 @@ static struct sockaddr_in MZLocal(int port) {
         getsockname(files[i], (struct sockaddr *)&address, &length);
         ports[i] = ntohs(address.sin_port);
     }
-    close(files[0]);
-    close(files[1]);
+    for (int i = 0; i < 3; i++) close(files[i]);
     _playerPort = ports[0];
     _commandPort = ports[1];
+    _soundPort = ports[2];
     _address = [NSString stringWithFormat:@"127.0.0.1:%d", _playerPort];
     NSThread *thread = [[NSThread alloc] initWithTarget:self selector:@selector(keepRunning) object:nil];
     thread.name = @"Soloist";
@@ -272,7 +272,8 @@ static struct sockaddr_in MZLocal(int port) {
     NSTask *task = [NSTask new];
     task.launchPath = @"/bin/bash";
     task.arguments = @[[self inSupport:@"machine.sh"], _home, [self inSupport:@"moz-linux.iso"],
-                       [NSString stringWithFormat:@"%d", _playerPort], [NSString stringWithFormat:@"%d", _commandPort]];
+                       [NSString stringWithFormat:@"%d", _playerPort], [NSString stringWithFormat:@"%d", _commandPort],
+                       [NSString stringWithFormat:@"%d", _soundPort]];
     task.currentDirectoryPath = @"/";
     task.standardInput = MZInputPipe();
     NSString *path = [self inHome:@"machine.log"];

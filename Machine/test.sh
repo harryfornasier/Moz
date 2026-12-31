@@ -35,7 +35,7 @@ wait_for() {
 }
 
 mkfifo "$WORK/moz"
-"$ROOT/Machine/machine.sh" "$WORK" "$BUILD/moz-linux.iso" 19090 19091 < "$WORK/moz" > "$WORK/machine.log" 2>&1 &
+"$ROOT/Machine/machine.sh" "$WORK" "$BUILD/moz-linux.iso" 19090 19091 19092 < "$WORK/moz" > "$WORK/machine.log" 2>&1 &
 MACHINE=$!
 exec 4> "$WORK/moz"
 START=$(date +%s)
@@ -48,6 +48,14 @@ check "runs Soloist" '^running$' "$ANSWER"
 sleep 2
 check "Soloist answers" auth_state "$(curl -s -m 3 -i -N -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
     -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==' http://127.0.0.1:19090/ | tr -d '\0')"
+# Silence, but as much of it as expected: 88200 bytes per second.
+check "sends the sound" '^enough$' "$(python3 -c '
+import socket, time
+s = socket.create_connection(("127.0.0.1", 19092), timeout=10)
+count, end = 0, time.time() + 4
+while time.time() < end and (data := s.recv(65536)): count += len(data)
+print(count, "bytes")
+if 250000 < count < 450000: print("enough")')"
 check "changes a setting" '^ok$' "$(tell "normalization off")"
 wait_for status running
 check "runs Soloist again" '^running$' "$ANSWER"

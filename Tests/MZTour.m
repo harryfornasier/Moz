@@ -6,6 +6,7 @@
 #import "MZCoverFlow.h"
 #import "MZPages.h"
 #import "MZLibrary.h"
+#import "MZNowPlaying.h"
 #import "MZMainWindow.h"
 #import "MZPlayer.h"
 #import "MZDisplay.h"
@@ -13,6 +14,7 @@
 #import "MZToolbarBar.h"
 #import "MZTransport.h"
 #import "MZUtil.h"
+#import "MZVisualizer.h"
 
 static NSString *MZOutput;
 static NSUInteger MZFailures;
@@ -139,6 +141,7 @@ static void MZTestControls(NSWindow *window) {
     volume.doubleValue = 0.4;
     [(MZRoundButton *)bar.subviews[1] setIcon:MZIconPause];
     [[(MZRoundButton *)bar.subviews[0] cell] setHighlighted:YES];
+    [[(MZRoundButton *)bar.subviews[1] cell] setHighlighted:YES];
     MZDrawPicture(@"17-controls-pressed", bar);
     slider.doubleValue = before;
     [NSApp sendAction:slider.action to:slider.target from:slider];
@@ -272,9 +275,17 @@ static void MZTestViews(MZMainWindow *main) {
     MZExpect([songs selectedRow] == lastSong, @"goes from song to song with the keys");
     MZShowAs(main, MZViewList);
 
-    [main toggleNowPlaying:nil];
-    MZPicture(@"28-no-cover", window);
-    [main toggleNowPlaying:nil];
+    MZNowPlaying *side = MZFind(window.contentView, [MZNowPlaying class]);
+    NSView *picture = side.subviews[1], *list = side.subviews[0];
+    for (int i = 0; i < 2; i++) {
+        [main toggleNowPlaying:nil];
+        MZExpect(MZWait(2, ^{ return (BOOL)(NSMinY(picture.frame) < 0 && NSMaxY(picture.frame) > 0); }), @"slides the cover");
+        if (i) MZDrawPicture(@"29-sliding", side);
+        MZPause(1);
+        MZExpect(picture.isHidden == !i && NSMinY(list.frame) == (i ? NSMaxY(picture.frame) : 0), @"has moved the cover");
+        if (!i) MZPicture(@"28-no-cover", window);
+    }
+    MZExpect(NSMinY(picture.frame) == 0, @"shows all of the cover");
     [main showSongs:nil];
 }
 
@@ -315,6 +326,19 @@ static void MZTour(void) {
     NSSize natural = [[navigation cell] cellSize];
     MZExpect(NSHeight(navigation.frame) >= natural.height && NSWidth(navigation.frame) >= natural.width
              && NSContainsRect(navigation.superview.bounds, navigation.frame), @"shows all of the buttons for going back and forward");
+    MZDisplay *box = (MZDisplay *)MZToolbarView(window, @"display");
+    MZDrawPicture(@"30-display", box);
+    [main toggleVisualizer:nil];
+    MZVisualizer *bars = MZFind(box, [MZVisualizer class]);
+    MZExpect(bars && MZWait(5, ^{ return (BOOL)(bars.highest > 10); }), @"shows the music");
+    MZDrawPicture(@"31-visualizer", box);
+    MZPicture(@"32-visualizer", window);
+    [player playPause];
+    MZExpect(MZWait(5, ^{ return (BOOL)(bars.highest == 0); }), @"shows nothing while paused");
+    [player playPause];
+    MZExpect(MZWait(5, ^{ return (BOOL)(bars.highest > 10); }), @"shows the music again");
+    [main toggleVisualizer:nil];
+    MZExpect(bars.isHidden && !bars.isRunning, @"hides the visualizer");
     [player play:[library itemsOf:MZLibraryTracks] at:3 context:@"library:tracks"];
     MZExpect(player.state == MZPlaybackLoading, @"loads");
     MZDrawPicture(@"18-loading", MZToolbarView(window, @"display"));

@@ -15,16 +15,18 @@ WORK=$(mktemp -d)
 FAILED=0
 python3 Tests/mock.py 9191 &
 MOCK=$!
+python3 Tests/sound.py 9192 &
+SOUND=$!
 # Something that hangs says where, and ends.
 (sleep 150; pid=$(pgrep -f "$WORK/Tour.app" | head -1); [ -n "$pid" ] && sample "$pid" 2 -mayDie 2>/dev/null | head -80; pkill -f "$WORK/Tour.app") &
 WATCHDOG=$!
-trap 'kill $WATCHDOG $MOCK 2>/dev/null; wait $MOCK 2>/dev/null; rm -rf "$WORK"' EXIT
+trap 'kill $WATCHDOG $MOCK $SOUND 2>/dev/null; wait $MOCK $SOUND 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 50); do curl -s http://127.0.0.1:9191/log > /dev/null && break; sleep 0.1; done
 [ $# -gt 0 ] || set -- tests tour soloist install single
 
 mocked() {
     "$@" -supportDirectory "$WORK/$RANDOM" -apiURL http://127.0.0.1:9191 -accountsURL http://127.0.0.1:9191 \
-        -soloistAddress 127.0.0.1:9191 -certificatePath "$BUILD/libraries/cacert.pem"
+        -soloistAddress 127.0.0.1:9191 -soundPort 9192 -certificatePath "$BUILD/libraries/cacert.pem"
 }
 
 for part in "$@"; do

@@ -24,6 +24,7 @@
 - (void)selectViewFromMenu:(NSMenuItem *)sender;
 - (void)toggleBrowser:(id)sender;
 - (void)toggleNowPlaying:(id)sender;
+- (void)toggleVisualizer:(id)sender;
 - (void)showUpNext:(id)sender;
 - (void)focusSearch:(id)sender;
 - (void)newPlaylist:(id)sender;

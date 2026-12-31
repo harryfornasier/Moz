@@ -58,6 +58,11 @@ NSString *const MZPlayerDidFailNotification = @"MZPlayerDidFail";
     [_connection open];
 }
 
+- (int)soundPort {
+    // The preference is for tests.
+    return _isLocal ? [MZSoloist shared].soundPort : (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"soundPort"];
+}
+
 - (void)stopSoloist {
     [_connection close];
     if (_isLocal) [[MZSoloist shared] stop];

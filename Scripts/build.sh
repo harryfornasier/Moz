@@ -7,7 +7,7 @@
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
-VERSION=${MOZ_VERSION:-1.3}
+VERSION=${MOZ_VERSION:-1.4}
 
 "$ROOT/Scripts/build-libraries.sh"
 if [ ! -f "$BUILD/moz-linux.iso" ]; then
@@ -35,7 +35,7 @@ link() {
     shift
     # shellcheck disable=SC2086
     $CC --target="$TARGET" -isysroot "$SDK" $LINKER_FLAGS -Wl,-dead_strip -o "$output" "$@" \
-        "$BUILD"/libraries/lib/lib{curl,mbedtls,z}.a -framework Cocoa -framework QuartzCore \
+        "$BUILD"/libraries/lib/lib{curl,mbedtls,z}.a -framework Cocoa -framework QuartzCore -framework Accelerate \
         -framework IOKit -framework SystemConfiguration -framework Security
 }
 

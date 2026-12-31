@@ -7,6 +7,7 @@
 #import "MZLibrary.h"
 #import "MZPlayer.h"
 #import "MZSoloist.h"
+#import "MZSpectrum.h"
 #import "MZSpotify.h"
 #import "MZUtil.h"
 
@@ -760,11 +761,45 @@ static void testTLS(void) {
     EQUAL(@(answer.status), @401);
 }
 
+/// Two tones, one per channel.
+static void MZPlay(MZAnalyzer *analyzer, float left, float right, float volume, float *levels) {
+    int16_t samples[2 * 11025];
+    for (int i = 0; i < 11025; i++) {
+        samples[2 * i] = 32000 * volume * sinf(2 * M_PI * left * i / 22050);
+        samples[2 * i + 1] = 32000 * volume * sinf(2 * M_PI * right * i / 22050);
+    }
+    [analyzer add:samples count:2 * 11025 block:^(const float *new) { memcpy(levels, new, MZSpectrumLevels * sizeof *levels); }];
+}
+
+static int MZHighestBand(const float *levels) {
+    int highest = 0;
+    for (int i = 1; i < MZSpectrumBands; i++) if (levels[i] > levels[highest]) highest = i;
+    return highest;
+}
+
+static void testSpectrum(void) {
+    MZAnalyzer *analyzer = [MZAnalyzer new];
+    float loud[MZSpectrumLevels], quiet[MZSpectrumLevels];
+    MZPlay(analyzer, 0, 0, 1, loud);
+    for (int i = 0; i < MZSpectrumLevels; i++) CHECK(loud[i] == 0);
+    MZPlay(analyzer, 200, 5000, 1, loud);
+    int low = MZHighestBand(loud), high = MZHighestBand(loud + MZSpectrumBands);
+    printf("bands %d and %d, levels %g and %g\n", low, high, loud[low], loud[MZSpectrumBands + high]);
+    CHECK(low >= 6 && low <= 9);
+    CHECK(high >= 16 && high <= 18);
+    CHECK(loud[low] > 0.5 && loud[MZSpectrumBands + high] == 1);
+    // Every channel on its own, and nothing where there is no tone.
+    CHECK(loud[high] < 0.3 && loud[MZSpectrumBands + low] < 0.3);
+    // The same at another volume.
+    MZPlay([MZAnalyzer new], 200, 5000, 0.1, quiet);
+    for (int i = 0; i < MZSpectrumLevels; i++) CHECK(fabsf(loud[i] - quiet[i]) < 0.15);
+}
+
 int main(void) {
     @autoreleasepool {
         [[NSFileManager defaultManager] removeItemAtPath:MZSupportDirectory() error:NULL];
         void (*tests[])(void) = {
-            testUtilities, testExceptions, testLinks, testModels, testQueue, testShuffle,
+            testSpectrum, testUtilities, testExceptions, testLinks, testModels, testQueue, testShuffle,
             testPlaysATrack, testPlainOptions, testContinuesWithoutAGap, testIgnoresJumpsOfTheClock, testSeeks, testPlaysATrackThatWasLeftPaused,
             testKnowsTheLengthItself, testStartsTheNextTrackIfSoloistDoesNot, testStopsAfterTheLastTrack,
             testLoopsATrack, testRestartsTheSameTrack, testAcceptsAnotherVersionOfATrack, testSkipsToTheQueuedTrack,

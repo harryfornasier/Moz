@@ -20,6 +20,7 @@ modifyvm)
         case $rule in
         player,tcp,127.0.0.1,*) echo "$rule" | cut -d , -f 4 > "$STATE/player" ;;
         commands,tcp,127.0.0.1,*) echo "$rule" | cut -d , -f 4 > "$STATE/commands" ;;
+        sound,tcp,127.0.0.1,*) echo "$rule" | cut -d , -f 4 > "$STATE/sound" ;;
         esac
     done ;;
 startvm)
@@ -32,12 +33,12 @@ startvm)
             -drive "file=$(cat "$STATE/medium0"),format=vdi,if=ide,index=0" \
             -drive "file=$(cat "$STATE/medium1"),if=ide,index=2,media=cdrom,readonly=on" \
             -netdev user,id=home -device e1000,netdev=home \
-            -netdev "user,id=moz,hostfwd=tcp:127.0.0.1:$(cat "$STATE/player")-:9090,hostfwd=tcp:127.0.0.1:$(cat "$STATE/commands")-:9091" \
+            -netdev "user,id=moz,hostfwd=tcp:127.0.0.1:$(cat "$STATE/player")-:9090,hostfwd=tcp:127.0.0.1:$(cat "$STATE/commands")-:9091,hostfwd=tcp:127.0.0.1:$(cat "$STATE/sound")-:9092" \
             -device e1000,netdev=moz -audiodev none,id=a -device AC97,audiodev=a > "$STATE/log" 2>&1 < /dev/null &
         echo $! > "$STATE/pid"
         exit
     fi
-    python3 "$HERE/machine.py" "$(cat "$STATE/player")" "$(cat "$STATE/commands")" "$STATE" \
+    python3 "$HERE/machine.py" "$(cat "$STATE/player")" "$(cat "$STATE/commands")" "$(cat "$STATE/sound")" "$STATE" \
         VBoxHeadless --startvm $ID > "$STATE/log" 2>&1 < /dev/null &
     echo $! > "$STATE/pid" ;;
 controlvm)

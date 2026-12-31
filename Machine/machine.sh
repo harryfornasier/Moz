@@ -3,7 +3,7 @@
 # closes.  That also happens when Moz ends in any other way than quitting, so nothing goes
 # on playing.  Moz starts this, and reads HOME_DIRECTORY/problem if it fails.
 #
-# usage: machine.sh HOME_DIRECTORY CD PLAYER_PORT COMMAND_PORT
+# usage: machine.sh HOME_DIRECTORY CD PLAYER_PORT COMMAND_PORT SOUND_PORT
 #
 # The machine has settings and a VirtualBox service of its own, so it neither shows up in
 # the window of VirtualBox, nor gets in the way of other machines.
@@ -11,6 +11,7 @@ HOME_DIRECTORY=$1
 CD=$2
 PLAYER_PORT=$3
 COMMAND_PORT=$4
+SOUND_PORT=$5
 VM=Moz
 DISK=$HOME_DIRECTORY/disk.vdi
 LOG=$HOME_DIRECTORY/linux.log
@@ -81,7 +82,8 @@ make_machine() {
         --audio "${MOZ_AUDIO:-coreaudio}" --audiocontroller ac97 --uart1 0x3F8 4 --uartmode1 file "$LOG" \
         --nictype1 82540EM --macaddress1 "$(cat "$HOME_DIRECTORY/address")" \
         --nic2 nat --nictype2 82540EM --natnet2 10.0.2.0/24 \
-        --natpf2 "player,tcp,127.0.0.1,1,10.0.2.15,9090" --natpf2 "commands,tcp,127.0.0.1,2,10.0.2.15,9091"
+        --natpf2 "player,tcp,127.0.0.1,1,10.0.2.15,9090" --natpf2 "commands,tcp,127.0.0.1,2,10.0.2.15,9091" \
+        --natpf2 "sound,tcp,127.0.0.1,3,10.0.2.15,9092"
     [ -f "$DISK" ] || vbox createmedium disk --filename "$DISK" --size 4096
     vbox storagectl "$VM" --name IDE --add ide --controller PIIX4
     vbox storageattach "$VM" --storagectl IDE --port 0 --device 0 --type hdd --medium "$DISK"
@@ -136,9 +138,10 @@ else
     echo "no network"
     vbox modifyvm "$VM" --nic1 null
 fi
-vbox modifyvm "$VM" --natpf2 delete player --natpf2 delete commands \
+vbox modifyvm "$VM" --natpf2 delete player --natpf2 delete commands --natpf2 delete sound \
     --natpf2 "player,tcp,127.0.0.1,$PLAYER_PORT,10.0.2.15,9090" \
-    --natpf2 "commands,tcp,127.0.0.1,$COMMAND_PORT,10.0.2.15,9091"
+    --natpf2 "commands,tcp,127.0.0.1,$COMMAND_PORT,10.0.2.15,9091" \
+    --natpf2 "sound,tcp,127.0.0.1,$SOUND_PORT,10.0.2.15,9092"
 vbox startvm "$VM" --type headless
 for _ in 1 2 3 4 5 6 7 8 9 10; do
     MACHINE=$(process)

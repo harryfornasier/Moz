@@ -1,4 +1,5 @@
-"""The part of the Linux machine that Moz sees: commands on one port, Soloist on another."""
+"""The part of the Linux machine that Moz sees: commands on one port, Soloist on another, and
+its sound on a third."""
 import base64
 import io
 import os
@@ -7,11 +8,15 @@ import socketserver
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 
-player, commands, state = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+player, commands, sound_port, state = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 started = time.time()
 MOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mock.py")
+sys.path.insert(0, os.path.dirname(MOCK))
+import sound  # noqa: E402
+
 soloist = None
 
 
@@ -70,4 +75,5 @@ def stop(*_):
 
 signal.signal(signal.SIGTERM, stop)
 run()
+threading.Thread(target=sound.Server(("127.0.0.1", sound_port), sound.Handler).serve_forever, daemon=True).start()
 Server(("127.0.0.1", commands), Handler).serve_forever()

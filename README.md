@@ -12,6 +12,7 @@ A native Spotify client for OS X 10.9 Mavericks, written in Objective-C and AppK
 - Views as in iTunes: list, album list, grid and Cover Flow, and a column browser for artists and albums
 - Search, recently played, your favorites, and pages for artists, albums and podcasts
 - The cover of the current song at the bottom of the sidebar
+- A display like in iTunes 10, with a visualizer that follows the music
 - Gapless playback, Up Next, shuffle and repeat, and equal volume for all songs
 - Make, rename and delete playlists, and drag songs onto them
 - Media keys, the Dock menu, notifications, full screen, and most things with the keyboard
@@ -57,6 +58,7 @@ Music can play about half a minute after you open Moz. Every version of Soloist 
 | ⌥⌘1 to ⌥⌘4 | As list, album list, grid, Cover Flow |
 | ⌘B | Column browser |
 | ⌘G | Show or hide the cover of the current song |
+| ⌘T | Show or hide the visualizer |
 | ← and → in Cover Flow | Previous and next cover; Return plays or opens it |
 | ⌘[ and ⌘] | Back and forward |
 
@@ -93,7 +95,7 @@ Spotify has a player for other apps to use, [Soloist](https://developer.spotify.
 - **Soloist** does not come with Moz. The Linux downloads it from Spotify when you set up playback, and again when a version expires.
 - **A script in Moz** makes the machine, starts it, follows your Mac from one network to another, and turns the machine off when Moz ends, even after a crash.
 
-The Linux has two network cards. One is in your home network, so that phones find "Moz" as a device. The other only reaches your Mac, which controls Soloist through it.
+The Linux has two network cards. One is in your home network, so that phones find "Moz" as a device. The other only reaches your Mac, which controls Soloist through it. While the visualizer is on, the Linux also sends a copy of the sound to your Mac there, and Moz turns it into the bars.
 
 | | |
 | --- | --- |

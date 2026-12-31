@@ -103,7 +103,22 @@ static NSString *const MZHidesCoverKey = @"hidesNowPlaying";
 
 @end
 
+/// Tells a block how far it is.
+@interface MZSlide : NSAnimation
+@property (nonatomic, copy) void (^onProgress)(double value);
+@end
+
+@implementation MZSlide
+- (void)setCurrentProgress:(NSAnimationProgress)progress {
+    [super setCurrentProgress:progress];
+    if (self.onProgress) self.onProgress(self.currentValue);
+}
+@end
+
 @implementation MZNowPlaying {
+    /// How much of the cover has moved up into the window, from 0 to 1.
+    double _shown;
+    MZSlide *_slide;
     NSView *_sidebar;
     MZNowPlayingCover *_cover;
 }
@@ -111,6 +126,7 @@ static NSString *const MZHidesCoverKey = @"hidesNowPlaying";
 - (instancetype)initWithSidebar:(NSView *)sidebar {
     if ((self = [super initWithFrame:sidebar.frame])) {
         _sidebar = sidebar;
+        _shown = self.showsCover ? 1 : 0;
         _cover = [[MZNowPlayingCover alloc] initWithFrame:NSMakeRect(0, 0, 200, 200 + MZTitleHeight)];
         [self addSubview:_sidebar];
         [self addSubview:_cover];
@@ -119,20 +135,33 @@ static NSString *const MZHidesCoverKey = @"hidesNowPlaying";
     return self;
 }
 
+- (void)dealloc { [_slide stopAnimation]; }
+
 - (BOOL)showsCover { return ![[NSUserDefaults standardUserDefaults] boolForKey:MZHidesCoverKey]; }
 
 - (void)setShowsCover:(BOOL)showsCover {
     [[NSUserDefaults standardUserDefaults] setBool:!showsCover forKey:MZHidesCoverKey];
+    [_slide stopAnimation];
+    double start = _shown, end = showsCover ? 1 : 0;
+    _slide = [[MZSlide alloc] initWithDuration:0.25 animationCurve:NSAnimationEaseInOut];
+    _slide.animationBlockingMode = NSAnimationNonblocking;
+    _slide.frameRate = 60;
+    __weak MZNowPlaying *weakSelf = self;
+    _slide.onProgress = ^(double value) { [weakSelf show:start + (end - start) * value]; };
+    [_slide startAnimation];
+}
+
+- (void)show:(double)shown {
+    _shown = shown;
     [self arrange];
 }
 
 - (void)arrange {
-    CGFloat width = NSWidth(self.bounds), height = NSHeight(self.bounds), bottom = 0;
-    BOOL showsCover = self.showsCover;
-    [_cover setHidden:!showsCover];
+    CGFloat width = NSWidth(self.bounds), height = NSHeight(self.bounds);
     // The list keeps at least half of the space.
-    if (showsCover) bottom = MIN(width + MZTitleHeight, floor(height / 2));
-    if (showsCover) _cover.frame = NSMakeRect(0, 0, width, bottom);
+    CGFloat size = MIN(width + MZTitleHeight, floor(height / 2)), bottom = round(size * _shown);
+    [_cover setHidden:_shown <= 0];
+    _cover.frame = NSMakeRect(0, bottom - size, width, size);
     _sidebar.frame = NSMakeRect(0, bottom, width, MAX(0, height - bottom));
 }
 

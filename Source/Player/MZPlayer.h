@@ -25,6 +25,8 @@ extern NSString *const MZPlayerDidFailNotification;
 @property (nonatomic, readonly) BOOL looksPlaying;
 @property (nonatomic, readonly) NSTimeInterval position;
 @property (nonatomic, readonly) NSTimeInterval duration;
+/// Of this Mac, where what plays can be heard, for the visualizer.  0 if it plays elsewhere.
+@property (nonatomic, readonly) int soundPort;
 /// Where the list that is playing comes from.
 @property (nonatomic, readonly) NSString *context;
 @property (nonatomic) double volume;

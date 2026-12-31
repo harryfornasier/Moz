@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import "MZConnection.h"
 #import "MZSoloist.h"
+#import "MZSpectrum.h"
 
 @interface MZListener : NSObject <MZConnectionDelegate>
 @property (nonatomic) NSDictionary *state;
@@ -80,6 +81,14 @@ int main(int argc, const char *argv[]) {
         MZSetUp(@"", &isDone);
         MZCheck(isDone && soloist.isInstalled && !soloist.canSetUpAlone, "is set up");
         MZCheck(MZTalks([MZListener new]), "Soloist answers");
+
+        MZSpectrum *spectrum = [MZSpectrum new];
+        [spectrum start:soloist.soundPort];
+        MZCheck(MZWait(10, ^{
+            float levels[MZSpectrumLevels];
+            return [spectrum next:levels];
+        }), "sends its sound");
+        [spectrum stop];
 
         // Starts again while the old machine is still turning off, as another Moz does.
         [soloist stop];

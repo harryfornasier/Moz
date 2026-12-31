@@ -7,4 +7,5 @@ ip link set lo up
 # The addresses that VirtualBox uses for its own network.
 ip address add 10.0.2.15/24 dev eth1
 socat TCP-LISTEN:9091,fork,reuseaddr UNIX-CONNECT:/run/commands &
+socat TCP-LISTEN:9092,fork,reuseaddr UNIX-CONNECT:/run/pulse/sound &
 exec socat TCP-LISTEN:9090,fork,reuseaddr UNIX-CONNECT:/run/player
