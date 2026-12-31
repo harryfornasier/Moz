@@ -34,7 +34,8 @@ if [ ! -f "$SOURCE/changed-for-moz" ]; then
         -e '/^fetch .*wine-mono/d' -e '/^echo .*wine-mono/d'
     change deps/build_media.sh -e 's/for arch in i386 x86_64/for arch in x86_64/' -e 's/for a in i386 x86_64/for a in x86_64/' \
         -e 's|"$TMP/i386" ||' -e 's|^P32="$MW/i386/prefix"|P32="$MW/x86_64/prefix"|' \
-        -e "s|/usr/local/bin/python3|$(command -v python3)|" -e 's/"meson==1.5.2" ninja/"meson==1.5.2" ninja packaging setuptools/'
+        -e "s|/usr/local/bin/python3|$(command -v python3)|" -e 's/"meson==1.5.2" ninja/"meson==1.5.2" ninja packaging setuptools/' \
+        -e 's/^    export CFLAGS="-O2" /    export OBJCXX="$CXX" CFLAGS="-O2" /'
     # The debug information would get removed again.
     change scripts/configure-wine.sh -e 's/-O2 -g/-O2/g'
     touch "$SOURCE/changed-for-moz"
