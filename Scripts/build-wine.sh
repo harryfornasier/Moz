@@ -44,6 +44,8 @@ if [ ! -f "$SOURCE/changed-for-moz" ]; then
         -e 's/^    export CFLAGS="-O2" /    export OBJCXX="$CXX" CFLAGS="-O2" /'
     # The debug information would get removed again.
     change scripts/configure-wine.sh -e 's/-O2 -g/-O2/g'
+    # The packed SDK lacks this constant, from IOGraphicsTypes.h of later ones.
+    change ../dlls/winemac.drv/cocoa_display.m -e 's/ kDisplayModeNativeFlag / 0x02000000 /'
     touch "$SOURCE/changed-for-moz"
 fi
 
