@@ -15,7 +15,8 @@ get_soloist() {
     mkdir /data/new &&
         curl -fsS --retry 5 --retry-connrefused --connect-timeout 20 -o /data/new/soloist.tar.gz "$URL" &&
         tar -xzf /data/new/soloist.tar.gz -C /data/new --no-same-owner soloist &&
-        chmod 755 /data/new/soloist && /data/new/soloist --version | cut -d ' ' -f 1,2 &&
+        chmod 755 /data/new/soloist && version=$(/data/new/soloist --version) &&
+        echo "$version" | cut -d ' ' -f 1,2 &&
         mv -f /data/new/soloist $PROGRAM
     set -- $?
     rm -rf /data/new

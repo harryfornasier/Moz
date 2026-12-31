@@ -7,11 +7,11 @@ import socketserver
 import subprocess
 import sys
 import tarfile
-import threading
 import time
 
 player, commands, state = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 started = time.time()
+MOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mock.py")
 soloist = None
 
 
@@ -23,7 +23,7 @@ def run():
     """Soloist runs once it is installed and has a key."""
     global soloist
     if not soloist and os.path.exists(path("soloist")) and os.path.exists(path("key")):
-        soloist = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), "..", "mock.py"), str(player)])
+        soloist = subprocess.Popen([sys.executable, MOCK, str(player)])
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -70,4 +70,4 @@ def stop(*_):
 
 signal.signal(signal.SIGTERM, stop)
 run()
-threading.Thread(target=Server(("127.0.0.1", commands), Handler).serve_forever).start()
+Server(("127.0.0.1", commands), Handler).serve_forever()

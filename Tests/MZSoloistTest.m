@@ -74,6 +74,7 @@ int main(int argc, const char *argv[]) {
 
         // As if an earlier version had been used.
         [[NSFileManager defaultManager] createDirectoryAtPath:oldData withIntermediateDirectories:YES attributes:nil error:NULL];
+        // Moz was not closed in between, so the machine goes on running.
         [@"key" writeToFile:[oldData stringByAppendingPathComponent:@"api_key"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         MZCheck(soloist.canSetUpAlone, "can use the key of an earlier version");
         MZSetUp(@"", &isDone);

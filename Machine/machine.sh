@@ -96,6 +96,14 @@ NETWORK=
 find_network() {
     local card
     card=$(route -n get default 2> /dev/null | awk '/interface:/ { print $2 }')
+    case $card in
+    en*) ;;
+    *)
+        # Through a VPN, for example, where no phone is.  So this takes the first card that is connected.
+        for card in $(ifconfig -l 2> /dev/null) ''; do
+            case $card in en*) ifconfig "$card" | grep -q 'status: active' && ifconfig "$card" | grep -q 'inet ' && break ;; esac
+        done ;;
+    esac
     # Asking VirtualBox takes longer, so only does that if it has changed.
     [ -n "$card" ] && [ "$card" != "$CARD" ] || return
     CARD=$card

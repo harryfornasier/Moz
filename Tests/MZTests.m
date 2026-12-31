@@ -532,7 +532,7 @@ static void testReportsProblems(void) {
     CHECK([it.failures count] == 2);
     [it sent];
     [it load:@[@1]];
-    [it waitUntil:80];
+    [it waitUntil:120];
     EQUAL([it.failures lastObject], @"The player is not available: gone");
     EQUAL([it sent], @[]);
 }

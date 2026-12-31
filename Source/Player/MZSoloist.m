@@ -36,7 +36,8 @@ static const NSUInteger MZNotes = 400;
     /// Guards everything below, and is signaled when it changes.
     NSCondition *_condition;
     NSString *_problem;
-    /// Is the machine needed before Soloist is installed?
+    /// Is the machine needed, although Soloist is not installed yet?
+    BOOL _isNeeded;
     BOOL _isSettingUp;
     BOOL _isStopped, _isRunning, _isReady;
     /// The machine turns off when this gets closed.
@@ -286,7 +287,7 @@ static struct sockaddr_in MZLocal(int port) {
 - (void)keepRunning {
     for (;;) @autoreleasepool {
         [_condition lock];
-        while (_isStopped || !(_isSettingUp || [self isInstalled])) [_condition wait];
+        while (_isStopped || !(_isNeeded || [self isInstalled])) [_condition wait];
         NSTask *task = [self machine];
         task.terminationHandler = ^(NSTask *ended) {
             [self->_condition lock];
@@ -306,18 +307,12 @@ static struct sockaddr_in MZLocal(int port) {
         }
 
         [_condition lock];
-        BOOL wasWanted = _guard != nil;
         _guard = nil;
         _isReady = NO;
         BOOL wasStopped = _isStopped;
         [_condition broadcast];
         [_condition unlock];
         if (wasStopped) continue;
-        if (isStarted && !wasWanted) {
-            // Nobody needs it, as a set-up has failed.
-            [self setProblem:nil];
-            continue;
-        }
         NSString *problem = isStarted ? [NSString stringWithContentsOfFile:[self inHome:@"problem"] encoding:NSUTF8StringEncoding error:NULL]
             : [error localizedDescription];
         problem = [problem stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -355,7 +350,7 @@ static struct sockaddr_in MZLocal(int port) {
             [self note:[NSString stringWithFormat:@"== the machine is ready after %.0f s", now - start]];
             [self setProblem:nil];
             [_condition lock];
-            _isReady = YES;
+            _isReady = _guard != nil;
             [_condition broadcast];
             [_condition unlock];
             [self notify];
@@ -384,6 +379,7 @@ static struct sockaddr_in MZLocal(int port) {
     // The machine sees this even if we are gone by then.
     [_guard closeFile];
     _guard = nil;
+    _isReady = NO;
     [_condition broadcast];
     [_condition unlock];
 }
@@ -402,10 +398,8 @@ typedef void (^MZProgress)(NSString *step, double fraction);
         } error:&error];
         [self->_condition lock];
         self->_isSettingUp = NO;
-        if (![self isInstalled]) {
-            [self->_guard closeFile];
-            self->_guard = nil;
-        }
+        // It goes on running after a failure, as the user likely tries again, unless it is what fails.
+        if (!self->_isReady) self->_isNeeded = NO;
         [self->_condition broadcast];
         [self->_condition unlock];
         [self notify];
@@ -429,7 +423,7 @@ typedef void (^MZProgress)(NSString *step, double fraction);
     progress(@"Starting the player\u2026", -1);
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MZStartTimeout];
     [_condition lock];
-    _isSettingUp = YES;
+    _isSettingUp = _isNeeded = YES;
     _problem = nil;
     [_condition broadcast];
     while (!_isReady && !_problem && [_condition waitUntilDate:deadline]) {}
