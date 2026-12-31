@@ -4,7 +4,9 @@ A native Spotify client for OS X 10.9 Mavericks, written in Objective-C and AppK
 
 ![Moz playing a song](Resources/screenshot.png)
 
-*This picture is from a newer Mac, as the tests run on one, and shows made-up music. On Mavericks, the controls look like Mavericks.*
+![Cover Flow above the songs](Resources/cover-flow.png)
+
+*These pictures are from a newer Mac, as the tests run on one, and show made-up music. On Mavericks, the controls look like Mavericks.*
 
 - Your songs, albums, artists, podcasts and playlists, which show up at once as they are kept on disk
 - Views as in iTunes: list, album list, grid and Cover Flow, and a column browser for artists and albums

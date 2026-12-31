@@ -12,6 +12,7 @@
     CGFloat width = NSWidth(self.bounds), half = floor((width - 1) / 2), height = NSHeight(self.bounds);
     [self.subviews[0] setFrame:NSMakeRect(0, 0, half, height)];
     [self.subviews[1] setFrame:NSMakeRect(half + 1, 0, width - half - 1, height)];
+    for (NSScrollView *scroll in self.subviews) [scroll.documentView sizeLastColumnToFit];
 }
 
 - (void)drawRect:(NSRect)dirtyRect {

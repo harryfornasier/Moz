@@ -159,6 +159,8 @@ static void MZTestViews(MZMainWindow *main) {
         if ([views[i] isKindOfClass:[NSTableView class]] && [views[i] tableColumnWithIdentifier:@"time"]) songs = views[i];
     }
     MZExpect(count > 0 && count < [tracks count] && [songs numberOfRows] == (NSInteger)count, @"narrows the songs down to an artist");
+    CGFloat space = NSWidth([[artists enclosingScrollView] contentView].bounds) - NSWidth([artists rectOfColumn:0]);
+    MZExpect(fabs(space) < 4, @"fills the width of the column browser");
     MZPicture(@"19-browser", window);
     [artists selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
     MZExpect([songs numberOfRows] == (NSInteger)[tracks count], @"shows all songs again");

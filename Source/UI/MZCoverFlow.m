@@ -39,9 +39,9 @@ static const CGFloat MZAngle = 56 * M_PI / 180;
     cover.shade = [CAGradientLayer layer];
     cover.shade.startPoint = CGPointMake(0.5, 1);
     cover.shade.endPoint = CGPointMake(0.5, 0);
-    cover.shade.colors = @[(__bridge id)[[NSColor colorWithDeviceWhite:0 alpha:0.62] CGColor],
+    cover.shade.colors = @[(__bridge id)[[NSColor colorWithDeviceWhite:0 alpha:0.42] CGColor],
                            (__bridge id)[[NSColor colorWithDeviceWhite:0 alpha:1] CGColor]];
-    cover.shade.locations = @[@0, @0.55];
+    cover.shade.locations = @[@0, @0.65];
     for (CALayer *layer in @[cover.front, cover.reflection, cover.shade]) [cover addSublayer:layer];
     return cover;
 }
