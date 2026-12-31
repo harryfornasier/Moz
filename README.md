@@ -17,7 +17,7 @@ You need an Intel Mac with OS X 10.9 or later, and **Spotify Premium**.
 
 ## Install
 
-1. Download the file that ends with `.tar.gz` from the [latest release](https://github.com/harryfornasier/Moz/releases/latest), about 90 MB.
+1. Download the file that starts with `Moz-` from the [latest release](https://github.com/harryfornasier/Moz/releases/latest), about 90 MB. The "Source code" files there are not the app.
 2. Double-click it, and drag Moz into your Applications folder.
 3. Moz is not signed, so OS X may refuse to open it. If so, click it with the Control key held down, choose "Open", and confirm. This is only needed once.
 
