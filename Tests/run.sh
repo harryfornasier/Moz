@@ -82,6 +82,18 @@ for part in "$@"; do
             done | tee "$WORK/codes"
             [ "$(grep code "$WORK/codes" | tr '\n' ' ')" = "code 0 code 128 code 1 " ] || FAILED=1
             osacompile -o "$WORK/script.scpt" "$SCRIPT" || FAILED=1
+            # Which newer systems have, but not 10.9.
+            ! grep -v '^ *--' "$SCRIPT" | grep 'with prompt' || FAILED=1
+            # Really installs a package in the same way, as nobody has to type a password here:
+            # without the privileges, but with everything else.
+            mkdir "$WORK/root" "$WORK/image"
+            echo moz > "$WORK/root/moz-install-test"
+            pkgbuild --quiet --root "$WORK/root" --identifier moz.test --version 1 --install-location /tmp "$WORK/image/VirtualBox.pkg" || FAILED=1
+            hdiutil create -quiet -srcfolder "$WORK/image" "$WORK/test.dmg" || FAILED=1
+            # shellcheck disable=SC2016
+            printf '%s\n' '#!/bin/bash' 'sed -e "s/ with administrator privileges//" -e "s|\"/usr/sbin/installer|\"/usr/bin/sudo -n /usr/sbin/installer|" | /usr/bin/osascript "$@"' > "$WORK/bin/osascript"
+            PATH=$WORK/bin:$PATH "$BUILD/Moz.app/Contents/Resources/Machine/install.sh" "$WORK/test.dmg" || FAILED=1
+            [ "$(cat /tmp/moz-install-test)" = moz ] || { echo "FAILED: the package is not installed"; FAILED=1; }
             ! hdiutil info | grep moz-install || FAILED=1 ;;
     esac
 done

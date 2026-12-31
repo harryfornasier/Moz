@@ -537,7 +537,7 @@ static NSString *MZHash(NSString *path) {
             return NO;
         }
     }
-    progress(@"Installing VirtualBox, which needs the password of your Mac\u2026", -1);
+    progress(@"Installing VirtualBox. Please type the password of your Mac\u2026", -1);
     NSTask *task = [NSTask new];
     task.launchPath = @"/bin/bash";
     task.arguments = @[[self inSupport:@"install.sh"], image];

@@ -7,9 +7,13 @@ hdiutil attach -quiet -nobrowse -readonly -mountpoint "$WORK" "$1" || { echo "Co
 # This shows the usual window of OS X that asks for a password.
 ERROR=$(osascript - "$WORK/VirtualBox.pkg" 2>&1 > /dev/null <<'SCRIPT'
 on run arguments
-    tell me to activate
+    -- So that the window is in front.  It works without that, too.
+    try
+        tell me to activate
+    end try
     set command to "/usr/sbin/installer -pkg " & quoted form of (item 1 of arguments) & " -target /"
-    do shell script command with prompt "Moz needs to install VirtualBox to play music." with administrator privileges
+    -- A text of our own, "with prompt", is an error in the AppleScript of OS X 10.9.
+    do shell script command with administrator privileges
 end run
 SCRIPT
 ) && exit 0
