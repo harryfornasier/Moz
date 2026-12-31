@@ -130,11 +130,23 @@ static const CGFloat MZHeaderHeight = 144;
 /// Puts the header above the content, and a message in the middle.
 @interface MZPageView : NSView
 @property (nonatomic) NSView *header, *content, *message;
+@property (nonatomic) BOOL hidesHeader;
 @end
 
 @implementation MZPageView
 
-- (void)setHeader:(NSView *)header { _header = [self replace:_header with:header]; }
+- (void)setHeader:(NSView *)header {
+    _header = [self replace:_header with:header];
+    [_header setHidden:_hidesHeader];
+}
+
+- (void)setHidesHeader:(BOOL)hidesHeader {
+    if (_hidesHeader == hidesHeader) return;
+    _hidesHeader = hidesHeader;
+    [_header setHidden:hidesHeader];
+    [self arrangeSoon];
+}
+
 - (void)setContent:(NSView *)content { _content = [self replace:_content with:content]; }
 - (void)setMessage:(NSView *)message {
     [_message removeFromSuperview];
@@ -158,7 +170,7 @@ static const CGFloat MZHeaderHeight = 144;
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     NSRect bounds = self.bounds;
-    if (self.header) {
+    if (self.header && !self.hidesHeader) {
         self.header.frame = NSMakeRect(0, NSHeight(bounds) - MZHeaderHeight, NSWidth(bounds), MZHeaderHeight);
         bounds.size.height = MAX(0, NSHeight(bounds) - MZHeaderHeight);
     }
@@ -378,6 +390,7 @@ static NSString *const MZBrowserKey = @"browser";
         [self view];
         _header = [[MZHeader alloc] initWithFrame:NSMakeRect(0, 0, 700, MZHeaderHeight)];
         _pageView.header = _header;
+        [self updateHidesHeader];
     }
     return _header;
 }
@@ -433,6 +446,10 @@ static NSString *const MZBrowserKey = @"browser";
     return [albums array];
 }
 
+/// Cover Flow gets all of the space.  Right-clicking a playlist in the sidebar has what the
+/// buttons in the header do.
+- (void)updateHidesHeader { _pageView.hidesHeader = self.viewMode == MZViewCoverFlow; }
+
 /// Puts the songs or covers into the view that is chosen.
 - (void)updateContent {
     if (!_tracks && !_items) return;
@@ -441,6 +458,7 @@ static NSString *const MZBrowserKey = @"browser";
     BOOL hadFocus = _pageView.content && [responder isKindOfClass:[NSView class]] && [(NSView *)responder isDescendantOf:_pageView.content];
     MZViewMode mode = self.viewMode;
     _madeMode = mode;
+    [self updateHidesHeader];
     _madeBrowser = [self usedBrowser] != nil;
     if (_showsItems) {
         if (mode == MZViewGrid) {
@@ -474,7 +492,10 @@ static NSString *const MZBrowserKey = @"browser";
     if (hadFocus && !hasFocus) [self focus];
 }
 
-- (void)updateView { if (_madeMode != self.viewMode || _madeBrowser != ([self usedBrowser] != nil)) [self updateContent]; }
+- (void)updateView {
+    [self updateHidesHeader];
+    if (_madeMode != self.viewMode || _madeBrowser != ([self usedBrowser] != nil)) [self updateContent];
+}
 
 /// Whether some of the songs are left out.
 - (BOOL)isNarrowed { return [self usedBrowser] && [_browser.visibleTracks count] != [_tracks count]; }

@@ -141,7 +141,7 @@ static void MZTestControls(NSWindow *window) {
     volume.doubleValue = 0.4;
     [(MZRoundButton *)bar.subviews[1] setIcon:MZIconPause];
     [[(MZRoundButton *)bar.subviews[0] cell] setHighlighted:YES];
-    [[(MZRoundButton *)bar.subviews[1] cell] setHighlighted:YES];
+    for (NSUInteger i = 0; i < 3; i++) [(MZRoundButton *)bar.subviews[i] setIsActive:YES];
     MZDrawPicture(@"17-controls-pressed", bar);
     slider.doubleValue = before;
     [NSApp sendAction:slider.action to:slider.target from:slider];
@@ -243,10 +243,14 @@ static void MZTestViews(MZMainWindow *main) {
     MZPause(0.5);
     MZShowAs(main, MZViewCoverFlow);
     [main goBack:nil];
-    MZExpect(MZFind(page, NSClassFromString(@"MZFlowView")) != nil, @"shows all playlists in the same way");
+    NSView *covers = MZFind(page, NSClassFromString(@"MZFlowView"));
+    MZExpect(covers != nil, @"shows all playlists in the same way");
+    MZPicture(@"33-cover-flow-playlist", window);
+    MZExpect(!MZFind(page, NSClassFromString(@"MZHeader")), @"shows a playlist without its header in Cover Flow");
     // Albums with few songs.
     MZShowAs(main, MZViewAlbumList);
     MZPicture(@"27-album-list-playlist", window);
+    MZExpect(MZFind(page, NSClassFromString(@"MZHeader")) != nil, @"shows the header in other views");
     songs = MZFind(page, [NSTableView class]);
     id<NSTableViewDelegate> delegate = songs.delegate;
     NSInteger empty = -1;
@@ -334,9 +338,12 @@ static void MZTour(void) {
     MZDrawPicture(@"31-visualizer", box);
     MZPicture(@"32-visualizer", window);
     [player playPause];
+    MZRoundButton *button = MZFind(MZToolbarView(window, @"transport"), [MZRoundButton class]);
     MZExpect(MZWait(5, ^{ return (BOOL)(bars.highest == 0); }), @"shows nothing while paused");
+    MZExpect(!button.isActive, @"has grey buttons while paused");
     [player playPause];
     MZExpect(MZWait(5, ^{ return (BOOL)(bars.highest > 10); }), @"shows the music again");
+    MZExpect(button.isActive, @"has dark buttons while playing");
     [main toggleVisualizer:nil];
     MZExpect(bars.isHidden && !bars.isRunning, @"hides the visualizer");
     [player play:[library itemsOf:MZLibraryTracks] at:3 context:@"library:tracks"];

@@ -28,6 +28,12 @@ static NSBezierPath *MZMoved(NSBezierPath *path, CGFloat x, CGFloat y) {
 
 + (NSSize)sizeForDiameter:(CGFloat)diameter { return NSMakeSize(diameter, diameter + 2); }
 
+- (void)setIsActive:(BOOL)isActive {
+    if (_isActive == isActive) return;
+    _isActive = isActive;
+    self.needsDisplay = YES;
+}
+
 static void MZAddTriangle(NSBezierPath *path, CGFloat base, CGFloat tip, CGFloat y, CGFloat height) {
     [path moveToPoint:NSMakePoint(base, y + height / 2)];
     [path lineToPoint:NSMakePoint(tip, y)];
@@ -68,32 +74,37 @@ static void MZAddTriangle(NSBezierPath *path, CGFloat base, CGFloat tip, CGFloat
     [[NSColor colorWithDeviceWhite:1 alpha:0.45] set];
     [[NSBezierPath bezierPathWithOvalInRect:NSOffsetRect(circle, 0, -1)] fill];
     NSBezierPath *path = [NSBezierPath bezierPathWithOvalInRect:circle];
-    [MZGray(isPressed ? 0.16 : 0.50) set];
+    [[NSColor colorWithDeviceWhite:0.50 alpha:1] set];
     [path fill];
 
     // Light falls on it from above.
     [NSGraphicsContext saveGraphicsState];
     [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(circle, 1, 1)] addClip];
-    // Black while it is pressed, as in iTunes.
-    NSGradient *gradient = isPressed
-        ? [[NSGradient alloc] initWithColorsAndLocations:MZGray(0.34), 0.0, MZGray(0.33), 0.44, MZGray(0.24), 0.64, MZGray(0.18), 0.80,
-           MZGray(0.20), 1.0, nil]
-        : [[NSGradient alloc] initWithColorsAndLocations:MZGray(0.925), 0.0, MZGray(0.945), 0.44, MZGray(0.83), 0.64, MZGray(0.77), 0.80,
-           MZGray(0.78), 1.0, nil];
+    CGFloat dark = isPressed ? 0.16 : 0;
+    NSGradient *gradient = [[NSGradient alloc] initWithColorsAndLocations:MZGray(0.925 - dark), 0.0, MZGray(0.945 - dark), 0.44,
+                            MZGray(0.83 - dark), 0.64, MZGray(0.77 - dark), 0.80, MZGray(0.78 - dark), 1.0, nil];
     NSPoint light = NSMakePoint(center.x, center.y + radius * 0.3);
     [gradient drawFromCenter:light radius:0 toCenter:light radius:radius * 1.3 options:NSGradientDrawsAfterEndingLocation];
 
     // The symbol is engraved: dark above, light below.
     CGFloat fade = self.isEnabled ? 1 : 0.4;
     NSBezierPath *symbol = [self symbolAt:center];
-    [[NSColor colorWithDeviceWhite:isPressed ? 0 : 1 alpha:0.75 * fade] set];
-    [MZMoved(symbol, 0, isPressed ? 1 : -1) fill];
-    [[NSColor colorWithDeviceWhite:isPressed ? 1 : 0.38 alpha:fade] set];
+    [[NSColor colorWithDeviceWhite:1 alpha:0.75 * fade] set];
+    [MZMoved(symbol, 0, -1) fill];
+    [[NSColor colorWithDeviceWhite:self.isActive ? 0.11 : isPressed ? 0.25 : 0.38 alpha:fade] set];
     [symbol fill];
     [NSGraphicsContext saveGraphicsState];
     [symbol addClip];
-    [MZGray(isPressed ? 0.86 : 0.667) set];
-    [MZMoved(symbol, 0, -1) fill];
+    if (self.isActive) {
+        // With a thin black edge all around.
+        [[[NSGradient alloc] initWithStartingColor:MZGray(0.28) endingColor:MZGray(0.48)] drawInRect:symbol.bounds angle:-90];
+        [MZGray(0.20) set];
+        symbol.lineWidth = 1;
+        [symbol stroke];
+    } else {
+        [MZGray(isPressed ? 0.45 : 0.667) set];
+        [MZMoved(symbol, 0, -1) fill];
+    }
     [NSGraphicsContext restoreGraphicsState];
     [NSGraphicsContext restoreGraphicsState];
     if ([self.window firstResponder] == self) MZDrawFocus(path);

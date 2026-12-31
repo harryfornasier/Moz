@@ -8,6 +8,8 @@
 @interface MZRoundButton : MZGlyphButton
 /// The size of the frame for a circle of this size, which has some space for its edge.
 + (NSSize)sizeForDiameter:(CGFloat)diameter;
+/// Has a dark symbol, as while music plays.  It is grey otherwise.
+@property (nonatomic) BOOL isActive;
 @end
 
 /// A loudspeaker, with this many waves.

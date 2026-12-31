@@ -53,6 +53,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     MZSidebar *_sidebar;
     MZNowPlaying *_nowPlaying;
     MZDisplay *_display;
+    NSView *_transport;
     MZContentView *_content;
     NSSplitView *_split;
     NSSegmentedControl *_navigation, *_tabs, *_views;
@@ -233,6 +234,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     [view addSubview:_play];
     [view addSubview:[MZRoundButton buttonWithIcon:MZIconNext size:0 frame:NSMakeRect(76, 4, small.width, small.height)
                                             target:self action:@selector(nextTrack:) toolTip:@"Next"]];
+    _transport = view;
     return view;
 }
 
@@ -518,6 +520,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     _play.icon = isPlaying ? MZIconPause : MZIconPlay;
     _play.toolTip = isPlaying ? @"Pause" : @"Play";
     [[_play cell] accessibilitySetOverrideValue:_play.toolTip forAttribute:NSAccessibilityDescriptionAttribute];
+    for (MZRoundButton *button in _transport.subviews) button.isActive = isPlaying;
     // Not while the user drags it.
     if (!_volume.isTracking) _volume.doubleValue = player.volume;
     self.window.title = player.track ? [NSString stringWithFormat:@"%@ \u2014 %@", player.track.name, player.track.artistNames] : @"Moz";
