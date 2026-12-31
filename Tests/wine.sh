@@ -10,7 +10,6 @@ curl -fsSLO https://soloist-builds.spotifycdn.com/soloist_release_windows_x86_64
 export WINEPREFIX=$WORK/windows WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe=d"
 export DYLD_FALLBACK_LIBRARY_PATH=$WINE/lib:/usr/lib WINEDEBUG=${WINEDEBUG:-err+all,fixme-all}
 time "$WINE/bin/wine" wineboot -i 2>&1 | tail -n 30
-export GST_REGISTRY=$WORK/plugins.bin
 if "$WINE/bin/wine" "$DECODER"; then echo "ok: decodes AAC"; else echo "FAILED: decodes AAC"; FAILED=1; fi
 "$WINE/bin/wineserver" -k
 "$WINE/bin/wineserver" -w

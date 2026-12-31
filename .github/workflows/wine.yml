@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - Scripts/build-wine.sh
+      - Scripts/wine-test.command
       - Tests/wine.sh
       - Tests/decoder.c
       - .github/workflows/wine.yml
@@ -47,10 +48,45 @@ jobs:
             wineskin/WineskinSupport/deps/work
             wineskin/WineskinSupport/toolchain/build
           key: full-wine-${{ github.run_id }}
-      - run: tar -cJf wine.tar.xz -C build wine
+      - run: |
+          mkdir "Soloist Full Wine Test"
+          mv build/wine "Soloist Full Wine Test/wine"
+          cp Scripts/wine-test.command "Soloist Full Wine Test/"
+          curl -fsSL -o "Soloist Full Wine Test/cacert.pem" https://curl.se/ca/cacert-2026-12-03.pem
+          echo "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12  Soloist Full Wine Test/cacert.pem" | shasum -a 256 -c
+          tar -czf wine-test.tar.gz "Soloist Full Wine Test"
       - uses: actions/upload-artifact@v4
         with:
-          name: wine
-          path: wine.tar.xz
-      - run: Tests/wine.sh build/wine build/decoder.exe
-        timeout-minutes: 5
+          name: wine-test
+          path: |
+            wine-test.tar.gz
+            build/decoder.exe
+
+  # On another Mac, so that nothing from the build is there to help.
+  try:
+    needs: wine
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wine-test
+      - run: tar -xzf wine-test.tar.gz
+      - run: Tests/wine.sh "Soloist Full Wine Test/wine" build/decoder.exe
+        timeout-minutes: 6
+      - name: The script for the user, up to the login
+        timeout-minutes: 6
+        run: |
+          cd "Soloist Full Wine Test"
+          echo none | ./wine-test.command > output.txt 2>&1 &
+          for _ in $(seq 150); do
+              sleep 2
+              if grep -a -q 'waiting for login' files/log.txt 2> /dev/null; then STARTED=1; break; fi
+          done
+          sleep 12
+          WINEPREFIX=$PWD/files/windows wine/bin/wineserver -k || true
+          wait || true
+          cat output.txt
+          test -n "$STARTED"
+          grep -q 'of one core' files/usage.txt

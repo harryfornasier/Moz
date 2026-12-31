@@ -22,7 +22,6 @@ if [ ! -f soloist.exe ]; then
 fi
 export WINEPREFIX=$HERE/files/windows WINEDEBUG=err+all,fixme-all
 export WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe=d"
-export GST_REGISTRY=$HERE/files/plugins.bin
 export DYLD_FALLBACK_LIBRARY_PATH=$HERE/wine/lib:/usr/lib
 
 echo "Preparing Wine, this can take a few minutes the first time..."
