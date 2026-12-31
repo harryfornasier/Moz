@@ -2,6 +2,8 @@ name: Build
 
 on:
   push:
+    # That branch only has a test with Wine, and the app is the same.
+    branches-ignore: [claude/wine-test]
   pull_request:
 
 concurrency:
