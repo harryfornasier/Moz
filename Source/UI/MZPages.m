@@ -369,9 +369,11 @@ static NSString *const MZBrowserKey = @"browser";
     return table;
 }
 
+/// Loading the view can already make this, so that has to come first.  The same goes for the
+/// others below.
 - (MZTrackTable *)trackTable {
+    [self view];
     if (!_trackTable) {
-        [self view];
         _trackTable = [self tableWithColumns:[self trackColumns]];
         __weak MZPage *weakSelf = self;
         _trackTable.onSelect = ^(MZTrack *track) { [weakSelf followSelection:track.album]; };
@@ -381,8 +383,8 @@ static NSString *const MZBrowserKey = @"browser";
 }
 
 - (MZTrackTable *)albumTable {
+    [self view];
     if (!_albumTable) {
-        [self view];
         NSMutableArray *columns = [NSMutableArray arrayWithObjects:@"cover", @"number", @"name", @"time", @"artist", nil];
         if ([[self trackColumns] containsObject:@"date"]) [columns addObject:@"date"];
         _albumTable = [self tableWithColumns:columns];
@@ -395,8 +397,8 @@ static NSString *const MZBrowserKey = @"browser";
 }
 
 - (MZItemTable *)itemTable {
+    [self view];
     if (!_itemTable) {
-        [self view];
         _itemTable = [MZItemTable new];
         __weak MZPage *weakSelf = self;
         _itemTable.onOpen = ^(MZItem *item) { [[MZMainWindow shared] openItem:item selecting:nil]; };
@@ -408,8 +410,8 @@ static NSString *const MZBrowserKey = @"browser";
 }
 
 - (MZGrid *)grid {
+    [self view];
     if (!_grid) {
-        [self view];
         _grid = [MZGrid new];
         _grid.onOpen = ^(MZItem *item) { [[MZMainWindow shared] openItem:item selecting:nil]; };
     }
@@ -417,8 +419,8 @@ static NSString *const MZBrowserKey = @"browser";
 }
 
 - (MZCoverFlow *)flow {
+    [self view];
     if (!_flow) {
-        [self view];
         _flow = [MZCoverFlow new];
         __weak MZPage *weakSelf = self;
         _flow.onSelect = ^(MZItem *item) { [weakSelf selectBelowFlow:item]; };
@@ -442,8 +444,8 @@ static NSString *const MZBrowserKey = @"browser";
 }
 
 - (MZHeader *)header {
+    [self view];
     if (!_header) {
-        [self view];
         _header = [[MZHeader alloc] initWithFrame:NSMakeRect(0, 0, 700, MZHeaderHeight)];
         _pageView.header = _header;
         [self updateHidesHeader];
