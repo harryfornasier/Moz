@@ -1,8 +1,18 @@
 #import "MZIcons.h"
 
+/// In the same direction as ovals, whatever the one of the points is.  Otherwise there would be
+/// holes where both overlap.
 static void MZPolygon(NSBezierPath *path, const CGFloat *points, NSUInteger count) {
+    CGFloat area = 0;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSUInteger next = (i + 1) % count;
+        area += points[2 * i] * points[2 * next + 1] - points[2 * next] * points[2 * i + 1];
+    }
     [path moveToPoint:NSMakePoint(points[0], points[1])];
-    for (NSUInteger i = 1; i < count; i++) [path lineToPoint:NSMakePoint(points[2 * i], points[2 * i + 1])];
+    for (NSUInteger i = 1; i < count; i++) {
+        NSUInteger point = area < 0 ? count - i : i;
+        [path lineToPoint:NSMakePoint(points[2 * point], points[2 * point + 1])];
+    }
     [path closePath];
 }
 
@@ -240,7 +250,7 @@ void MZDrawPlaceholder(NSRect rect, MZIcon icon) {
     NSGradient *gradient = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithCalibratedWhite:0.91 alpha:1]
                                                          endingColor:[NSColor colorWithCalibratedWhite:0.82 alpha:1]];
     [gradient drawInRect:rect angle:[[NSGraphicsContext currentContext] isFlipped] ? 90 : -90];
-    CGFloat size = floor(rect.size.width * 0.4);
+    CGFloat size = floor(MIN(NSWidth(rect), NSHeight(rect)) * 0.4);
     NSRect inner = NSMakeRect(floor(NSMidX(rect) - size / 2), floor(NSMidY(rect) - size / 2), size, size);
     MZDrawIcon(icon, inner, [NSColor colorWithCalibratedWhite:0.68 alpha:1]);
 }

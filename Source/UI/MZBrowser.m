@@ -74,6 +74,8 @@
     table.allowsEmptySelection = NO;
     table.allowsColumnReordering = NO;
     table.rowHeight = 16;
+    // As far from the edge as in the lists of songs.
+    table.intercellSpacing = NSMakeSize(8, 2);
     table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
     NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:title];
     [[column headerCell] setStringValue:title];

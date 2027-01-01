@@ -100,6 +100,36 @@ NSString *const MZTracksPasteboardType = @"io.github.harryfornasier.moz.tracks";
 
 @end
 
+@implementation MZHeaderCell
+
++ (void)useIn:(NSTableColumn *)column title:(NSString *)title {
+    MZHeaderCell *cell = [[self alloc] initTextCell:title];
+    cell.font = [[column headerCell] font];
+    cell.lineBreakMode = NSLineBreakByTruncatingTail;
+    cell.alignment = [[column dataCell] alignment];
+    cell.shift = 4;
+    column.headerCell = cell;
+}
+
+- (void)drawInteriorWithFrame:(NSRect)frame inView:(NSView *)view {
+    // Since OS X 10.10, titles are where they should be.
+    if (NSAppKitVersionNumber < 1300 && [view isKindOfClass:[NSTableHeaderView class]]) {
+        if (self.alignment == NSRightTextAlignment) {
+            NSTableView *table = [(NSTableHeaderView *)view tableView];
+            NSString *sorted = [[[table sortDescriptors] firstObject] key];
+            NSTableColumn *column = sorted ? [table tableColumnWithIdentifier:sorted] : nil;
+            // Its arrow needs the space.
+            if (!column || [column headerCell] != self) frame.size.width += 6;
+        } else {
+            frame.origin.x += self.shift;
+            frame.size.width -= self.shift;
+        }
+    }
+    [super drawInteriorWithFrame:frame inView:view];
+}
+
+@end
+
 /// A small loudspeaker for the song that plays.
 @interface MZPlayingCell : NSCell
 @end
@@ -200,11 +230,12 @@ static const NSUInteger MZAlbumRows = 4;
 
 - (void)addColumn:(NSString *)identifier title:(NSString *)title width:(CGFloat)width cell:(NSCell *)cell {
     NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:identifier];
-    [[column headerCell] setStringValue:title];
-    [[column headerCell] setAlignment:[cell alignment]];
     column.width = width;
     column.editable = NO;
     column.dataCell = cell;
+    [MZHeaderCell useIn:column title:title];
+    // Covers are closer to the edge than text.
+    if ([identifier isEqual:@"cover"]) [(MZHeaderCell *)[column headerCell] setShift:2];
     if ([identifier isEqual:@"playing"]) {
         column.minWidth = column.maxWidth = width;
         column.resizingMask = NSTableColumnNoResizing;

@@ -14,6 +14,8 @@ static const CGFloat MZLeft = 150;
 @interface MZForm : NSView
 /// Where the next row goes.
 @property (nonatomic) CGFloat y;
+/// Makes the label as high as its text, and moves what is below.
+- (void)setText:(NSString *)text of:(NSTextField *)label;
 @end
 
 @implementation MZForm
@@ -39,6 +41,20 @@ static const CGFloat MZLeft = 150;
     return label;
 }
 
+- (void)setText:(NSString *)text of:(NSTextField *)label {
+    label.stringValue = text;
+    NSRect frame = label.frame;
+    CGFloat height = ceil([[label cell] cellSizeForBounds:NSMakeRect(0, 0, NSWidth(frame), 1000)].height), old = NSMaxY(frame);
+    height = MAX(height, 16);
+    CGFloat change = height - NSHeight(frame);
+    if (change == 0) return;
+    for (NSView *view in self.subviews) {
+        if (NSMinY(view.frame) >= old) [view setFrameOrigin:NSMakePoint(NSMinX(view.frame), NSMinY(view.frame) + change)];
+    }
+    [label setFrameSize:NSMakeSize(NSWidth(frame), height)];
+    self.y += change;
+}
+
 - (NSTextField *)addField:(NSTextField *)field placeholder:(NSString *)placeholder {
     field.frame = NSMakeRect(MZLeft, self.y, MZWidth - MZLeft - 24, 22);
     [[field cell] setPlaceholderString:placeholder];
@@ -48,7 +64,7 @@ static const CGFloat MZLeft = 150;
     return field;
 }
 
-- (NSButton *)addButton:(NSString *)title target:(id)target action:(SEL)action x:(CGFloat)x {
+- (NSButton *)addButton:(NSString *)title target:(id)target action:(SEL)action {
     NSButton *button = [[NSButton alloc] initWithFrame:NSZeroRect];
     button.bezelStyle = NSRoundedBezelStyle;
     button.title = title;
@@ -56,9 +72,14 @@ static const CGFloat MZLeft = 150;
     button.action = action;
     [button sizeToFit];
     // The frame of a button includes its shadow.
-    [button setFrameOrigin:NSMakePoint(x - 6, self.y - 2)];
+    [button setFrameOrigin:NSMakePoint(MZLeft - 6, self.y - 2)];
     [self addSubview:button];
     return button;
+}
+
+/// The usual space between two buttons, as their frames include 6 points at both sides.
+- (void)place:(NSButton *)button after:(NSButton *)other {
+    [button setFrameOrigin:NSMakePoint(NSMaxX(other.frame), NSMinY(other.frame))];
 }
 
 - (NSButton *)addCheckbox:(NSString *)title key:(NSString *)key target:(id)target action:(SEL)action {
@@ -94,7 +115,7 @@ static const CGFloat MZLeft = 150;
 
     NSSecureTextField *_key;
     NSTextField *_soloistStatus, *_soloistAddress;
-    NSButton *_install, *_normalize, *_notifications;
+    NSButton *_getKey, *_install, *_normalize, *_notifications;
     NSProgressIndicator *_progress;
     BOOL _isSettingUp;
     /// The outcome of the last set-up.
@@ -197,24 +218,25 @@ static const CGFloat MZLeft = 150;
     [form addText:[NSString stringWithFormat:
         @"Spotify wants everybody to use their own one. Create an app in the Spotify Developer Dashboard, choose \u201cWeb API\u201d, "
         @"and add this redirect URI:  %@", [MZAuth redirectURL]] lines:3];
-    [form addButton:@"Open Dashboard" target:self action:@selector(openDashboard:) x:MZLeft];
-    [form addButton:@"Copy Redirect URI" target:self action:@selector(copyRedirect:) x:MZLeft + 150];
+    NSButton *dashboard = [form addButton:@"Open Dashboard" target:self action:@selector(openDashboard:)];
+    [form place:[form addButton:@"Copy Redirect URI" target:self action:@selector(copyRedirect:)] after:dashboard];
     form.y += 40;
     [form addLine];
     [form addLabel:@"Spotify account:"];
-    _accountStatus = [form addText:@"" lines:3];
+    _accountStatus = [form addText:@"" lines:1];
     [_accountStatus setFrameOrigin:NSMakePoint(NSMinX(_accountStatus.frame), NSMinY(_accountStatus.frame) + 4)];
     form.y += 2;
-    _signIn = [form addButton:@"Sign In\u2026" target:self action:@selector(signIn:) x:MZLeft];
-    _signOut = [form addButton:@"Sign Out" target:self action:@selector(signOut:) x:MZLeft + 150];
+    _signIn = [form addButton:@"Sign In\u2026" target:self action:@selector(signIn:)];
+    _signOut = [form addButton:@"Sign Out" target:self action:@selector(signOut:)];
     form.y += 40;
     [form addLine];
     [form addLabel:@"Other browser:"];
     _address = [form addField:[NSTextField new] placeholder:@"http://127.0.0.1:8888/login?code=\u2026"];
     [form addText:@"If Safari cannot show the page of Spotify, click \u201cCopy Link\u201d, and open it in the browser of another computer or phone. "
                   @"It ends at a page that does not load. Paste the address of that page here." lines:3];
-    [form addButton:@"Copy Link" target:self action:@selector(copyLink:) x:MZLeft];
-    _continue = [form addButton:@"Continue" target:self action:@selector(continueSignIn:) x:MZLeft + 150];
+    NSButton *copy = [form addButton:@"Copy Link" target:self action:@selector(copyLink:)];
+    _continue = [form addButton:@"Continue" target:self action:@selector(continueSignIn:)];
+    [form place:_continue after:copy];
     form.y += 44;
 }
 
@@ -226,15 +248,15 @@ static const CGFloat MZLeft = 150;
     [form addField:_key placeholder:@""];
     [form addText:@"Music plays through Spotify Soloist, a player made by Spotify. It needs a key of its own, and Spotify Premium. "
                   @"Never share this key." lines:2];
-    [form addButton:@"Get API Key" target:self action:@selector(openKeys:) x:MZLeft];
-    _install = [form addButton:@"Set Up Playback" target:self action:@selector(install:) x:MZLeft + 120];
-    form.y += 32;
-    _progress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(MZLeft, form.y + 4, MZWidth - MZLeft - 24, 16)];
+    _getKey = [form addButton:@"Get API Key" target:self action:@selector(openKeys:)];
+    _install = [form addButton:@"Set Up Playback" target:self action:@selector(install:)];
+    // Gets its place next to them in `update`.
+    _progress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(MZLeft, form.y + 5, 16, 16)];
     _progress.style = NSProgressIndicatorBarStyle;
     [_progress setHidden:YES];
     [form addSubview:_progress];
-    form.y += 32;
-    _soloistStatus = [form addText:@"" lines:4];
+    form.y += 38;
+    _soloistStatus = [form addText:@"" lines:3];
     [form addLine];
     [form addLabel:@"Playing:"];
     form.y += 3;
@@ -248,7 +270,7 @@ static const CGFloat MZLeft = 150;
     _soloistAddress.delegate = self;
     _soloistAddress.stringValue = [[NSUserDefaults standardUserDefaults] stringForKey:@"soloistAddress"] ?: @"";
     [form addText:@"Only needed to play through a Soloist on another computer, as in 127.0.0.1:9090. Leave it empty otherwise." lines:2];
-    [form addButton:@"Save Report" target:self action:@selector(saveReport:) x:MZLeft].toolTip =
+    [form addButton:@"Save Report" target:self action:@selector(saveReport:)].toolTip =
         @"Writes what may help to find a problem to your Desktop, without keys or names";
     form.y += 44;
 }
@@ -266,6 +288,7 @@ static const CGFloat MZLeft = 150;
     }
     _signIn.title = auth.isSigningIn ? @"Cancel" : auth.isSignedIn ? @"Sign In Again\u2026" : @"Sign In\u2026";
     [_signIn sizeToFit];
+    [_account place:_signOut after:_signIn];
     [_signOut setEnabled:auth.isSignedIn];
     [_continue setEnabled:auth.isSigningIn];
 
@@ -273,6 +296,10 @@ static const CGFloat MZLeft = 150;
     [[_key cell] setPlaceholderString:soloist.hasAPIKey ? @"Saved" : @"Paste it here"];
     [_install setEnabled:soloist.isAvailable && !_isSettingUp];
     _install.title = soloist.isInstalled ? @"Update Soloist" : @"Set Up Playback";
+    [_install sizeToFit];
+    [_playback place:_install after:_getKey];
+    CGFloat left = NSMaxX(_install.frame) + 4;
+    _progress.frame = NSMakeRect(left, NSMinY(_progress.frame), MZWidth - 24 - left, 16);
     [_progress setHidden:!_isSettingUp];
     if (_isSettingUp) return;
     NSString *status;
@@ -294,9 +321,19 @@ static const CGFloat MZLeft = 150;
         status = @"Almost done: open Spotify on your phone in the same network, and choose \u201cMoz\u201d as the device to play on. "
                  @"This is only needed once.";
     }
-    _soloistStatus.stringValue = _result ? [NSString stringWithFormat:@"%@ %@", _result, status] : status;
+    [self showStatus:_result ? [NSString stringWithFormat:@"%@ %@", _result, status] : status];
     _soloistStatus.textColor = soloist.problem ? [NSColor colorWithCalibratedRed:0.7 green:0.1 blue:0.1 alpha:1]
         : [NSColor colorWithCalibratedWhite:0.35 alpha:1];
+}
+
+- (void)showStatus:(NSString *)status {
+    CGFloat old = _playback.y;
+    [_playback setText:status of:_soloistStatus];
+    if (_playback.y == old || self.window.contentView != _playback) return;
+    NSRect frame = self.window.frame;
+    frame.size.height += _playback.y - old;
+    frame.origin.y -= _playback.y - old;
+    [self.window setFrame:frame display:YES];
 }
 
 - (void)showError:(NSError *)error {
@@ -384,7 +421,7 @@ static void MZCopy(NSString *text) {
 - (void)beginSetUp:(NSString *)step {
     _isSettingUp = YES;
     _result = nil;
-    _soloistStatus.stringValue = step;
+    [self showStatus:step];
     _soloistStatus.textColor = [NSColor colorWithCalibratedWhite:0.35 alpha:1];
     [_progress setIndeterminate:YES];
     [_progress startAnimation:nil];
@@ -405,7 +442,7 @@ static void MZCopy(NSString *text) {
     [self beginSetUp:@"Preparing\u2026"];
     [[MZSoloist shared] setUpWithKey:key progress:^(NSString *step, double fraction) {
         if (!_isSettingUp) return;
-        _soloistStatus.stringValue = step;
+        [self showStatus:step];
         [_progress setIndeterminate:fraction <= 0];
         _progress.minValue = 0;
         _progress.maxValue = 1;

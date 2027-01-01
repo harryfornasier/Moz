@@ -12,6 +12,7 @@
 #import "MZPlayer.h"
 #import "MZDisplay.h"
 #import "MZPreferences.h"
+#import "MZSidebar.h"
 #import "MZToolbarBar.h"
 #import "MZTransport.h"
 #import "MZUtil.h"
@@ -400,6 +401,13 @@ static void MZTour(void) {
              && NSContainsRect(navigation.superview.bounds, navigation.frame), @"shows all of the buttons for going back and forward");
     MZDisplay *box = (MZDisplay *)MZToolbarView(window, @"display");
     MZDrawPicture(@"30-display", box);
+    MZExpect([window.title isEqual:@"Moz"], @"keeps its title while playing");
+    NSSize longest = [@"-10:00:00" sizeWithAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:10]}];
+    printf("longest time: %g\n", longest.width);
+    [player seek:player.duration * 0.4];
+    MZPause(1);
+    MZExpect(player.position > player.duration * 0.35, @"seeks");
+    MZDrawPicture(@"37-display-middle", box);
     [main toggleVisualizer:nil];
     MZVisualizer *bars = MZFind(box, [MZVisualizer class]);
     MZExpect(bars && MZWait(5, ^{ return (BOOL)(bars.highest > 10); }), @"shows the music");
@@ -429,6 +437,7 @@ static void MZTour(void) {
     wide.size.width = NSWidth(window.screen.visibleFrame);
     [window setFrame:wide display:YES];
     MZTestSpacing(window);
+    MZPicture(@"39-wide", window);
     [window setFrame:normal display:YES];
 
     MZTestViews(main);
@@ -459,6 +468,21 @@ static void MZTour(void) {
     MZExpect(MZWait(5, ^{ return (BOOL)([MZFind(results, [NSTableView class]) numberOfRows] > 10); }), @"finds more songs than fit into one answer");
     MZPicture(@"11-search", window);
 
+    NSSegmentedControl *kinds = nil;
+    for (NSView *view in [MZFind(results, [NSSegmentedControl class]) superview].subviews) {
+        if ([view isKindOfClass:[NSSegmentedControl class]] && [(NSSegmentedControl *)view segmentCount] > 2) kinds = (NSSegmentedControl *)view;
+    }
+    for (NSInteger kind = 1; kind < kinds.segmentCount; kind++) {
+        kinds.selectedSegment = kind;
+        [NSApp sendAction:kinds.action to:kinds.target from:kinds];
+        MZPicture([NSString stringWithFormat:@"40-search-%ld", (long)kind], window);
+    }
+    field.stringValue = @"Nothing";
+    [NSApp sendAction:field.action to:field.target from:field];
+    MZPicture(@"41-search-nothing", window);
+    [(MZSidebar *)[main valueForKey:@"sidebar"] onSelect](@"history:recent", nil);
+    MZPicture(@"42-recent", window);
+
     [player playNext:[[library itemsOf:MZLibraryTracks] subarrayWithRange:NSMakeRange(10, 2)]];
     [main showUpNext:nil];
     MZPicture(@"12-up-next", nil);
@@ -469,6 +493,10 @@ static void MZTour(void) {
     MZPicture(@"13-new-playlist", nil);
     if (window.attachedSheet) [NSApp endSheet:window.attachedSheet returnCode:NSAlertSecondButtonReturn];
     MZPause(0.5);
+    NSString *words = @"A Long Title That Goes On and On, for as Long as Nobody Stops It, and Then Some More";
+    [player play:@[[[MZTrack alloc] initWithJSON:@{@"uri": @"spotify:track:nothing", @"name": words, @"artists": @[@{@"name": words}],
+                                                   @"album": @{@"name": words, @"uri": @"spotify:album:nothing"}}]] at:0 context:nil];
+    MZDrawPicture(@"38-long-names", box);
     // The mock refuses this one.
     [player play:@[[[MZTrack alloc] initWithJSON:@{@"uri": @"spotify:track:nothing", @"name": @"Lost Song"}]] at:0 context:nil];
     MZPicture(@"14-problem", window);
@@ -476,6 +504,8 @@ static void MZTour(void) {
     [window setFrame:NSMakeRect(100, 100, window.minSize.width, window.minSize.height) display:YES];
     MZPicture(@"15-small", window);
     MZTestSpacing(window);
+    [player play:[library itemsOf:MZLibraryTracks] at:2 context:@"library:tracks"];
+    MZExpect(MZWait(10, ^{ return (BOOL)(player.state == MZPlaybackPlaying); }), @"plays in a small window");
     MZPicture(@"26-small-playing", window);
 
     NSMenu *controls = [[NSApp mainMenu] itemWithTitle:@"Controls"].submenu;

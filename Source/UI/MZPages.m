@@ -17,6 +17,42 @@ NSString *const MZPageDidChangeNotification = @"MZPageDidChange";
 
 static const CGFloat MZHeaderHeight = 144;
 
+/// Keeps the icon next to the title, and both in the middle.  Older systems put the icon at the edge.
+@interface MZIconButtonCell : NSButtonCell
+@end
+
+@implementation MZIconButtonCell
+
+- (CGFloat)startIn:(NSView *)view {
+    CGFloat width = self.image.size.width + 5 + ceil([self.attributedTitle size].width);
+    return floor(NSMidX(view.bounds) - width / 2);
+}
+
+- (void)drawImage:(NSImage *)image withFrame:(NSRect)frame inView:(NSView *)view {
+    if (self.imagePosition == NSImageLeft) {
+        frame.origin.x = [self startIn:view];
+        frame.size.width = image.size.width;
+    }
+    [super drawImage:image withFrame:frame inView:view];
+}
+
+- (NSRect)drawTitle:(NSAttributedString *)title withFrame:(NSRect)frame inView:(NSView *)view {
+    if (self.imagePosition == NSImageLeft) {
+        frame.origin.x = [self startIn:view] + self.image.size.width + 4;
+        frame.size.width = ceil([title size].width) + 2;
+    }
+    return [super drawTitle:title withFrame:frame inView:view];
+}
+
+@end
+
+@interface MZIconButton : NSButton
+@end
+
+@implementation MZIconButton
++ (Class)cellClass { return [MZIconButtonCell class]; }
+@end
+
 /// The cover and title above the songs of an album.
 @interface MZHeader : NSView
 @property (nonatomic) MZItem *item;
@@ -45,7 +81,7 @@ static const CGFloat MZHeaderHeight = 144;
 - (BOOL)isFlipped { return YES; }
 
 - (NSButton *)buttonWithTitle:(NSString *)title icon:(MZIcon)icon action:(SEL)action {
-    NSButton *button = [[NSButton alloc] initWithFrame:NSZeroRect];
+    NSButton *button = [[MZIconButton alloc] initWithFrame:NSZeroRect];
     button.bezelStyle = NSTexturedRoundedBezelStyle;
     button.title = title;
     button.image = MZIconImage(icon, 11);

@@ -83,7 +83,6 @@
 
 - (void)addColumn:(NSString *)identifier title:(NSString *)title width:(CGFloat)width {
     NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:identifier];
-    [[column headerCell] setStringValue:title];
     column.width = width;
     column.minWidth = 40;
     column.editable = NO;
@@ -93,6 +92,7 @@
     cell.font = [NSFont systemFontOfSize:12];
     cell.lineBreakMode = NSLineBreakByTruncatingTail;
     column.dataCell = cell;
+    [MZHeaderCell useIn:column title:title];
     column.sortDescriptorPrototype = [NSSortDescriptor sortDescriptorWithKey:identifier ascending:YES];
     [_table addTableColumn:column];
 }

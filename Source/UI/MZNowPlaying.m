@@ -78,7 +78,7 @@ static NSString *const MZHidesCoverKey = @"hidesNowPlaying";
     NSRect cover = NSMakeRect(floor((width - size) / 2), 0, size, size);
     [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
     if (track && _image) [_image drawInRect:cover fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
-    else MZDrawPlaceholder(cover, track.isEpisode ? MZIconPodcast : MZIconNote);
+    else MZDrawPlaceholder(NSMakeRect(0, 0, width, height), track.isEpisode ? MZIconPodcast : MZIconNote);
 }
 
 - (void)mouseDown:(NSEvent *)event {}

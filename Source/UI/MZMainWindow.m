@@ -188,7 +188,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
                                       action:@selector(toggleShuffle:) toolTip:@"Shuffle"];
     _repeat = [MZGlyphButton buttonWithIcon:MZIconRepeat size:16 frame:NSMakeRect(94, 0, 32, MZStatusHeight) target:self
                                      action:@selector(nextRepeat:) toolTip:@"Repeat"];
-    _artwork = [MZGlyphButton buttonWithIcon:MZIconArtworkUp size:15 frame:NSMakeRect(132, 0, 32, MZStatusHeight) target:self
+    _artwork = [MZGlyphButton buttonWithIcon:MZIconArtworkUp size:15 frame:NSMakeRect(133, 0, 32, MZStatusHeight) target:self
                                       action:@selector(toggleNowPlaying:) toolTip:@"Show or hide the cover of the current song"];
     for (NSView *button in @[add, _shuffle, _repeat, _artwork]) [root addSubview:button];
     [self updateArtwork];
@@ -418,7 +418,7 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     [_tabs setFrameOrigin:NSMakePoint(right, MZCenterInBar(_tabs))];
     _title.stringValue = _page.title ?: @"";
     CGFloat left = NSMaxX(_navigation.frame) + 10;
-    _title.frame = NSMakeRect(left, 7, MAX(20, right - left - 10), 17);
+    _title.frame = NSMakeRect(left, 8, MAX(20, right - left - 10), 17);
     _title.autoresizingMask = NSViewWidthSizable;
     _status.stringValue = _page.status ?: @"";
     for (NSInteger mode = MZViewList; mode <= MZViewCoverFlow; mode++) [_views setEnabled:[_page canShow:mode] forSegment:mode];
@@ -540,7 +540,6 @@ static CGFloat MZCenterInBar(NSView *view) { return 1 + floor((MZBarHeight - 1 -
     for (MZRoundButton *button in _transport.subviews) button.isActive = isPlaying;
     // Not while the user drags it.
     if (!_volume.isTracking) _volume.doubleValue = player.volume;
-    self.window.title = player.track ? [NSString stringWithFormat:@"%@ \u2014 %@", player.track.name, player.track.artistNames] : @"Moz";
     if (player.state == MZPlaybackPlaying) [self hideProblem];
 }
 

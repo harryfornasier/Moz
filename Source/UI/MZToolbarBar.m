@@ -13,7 +13,7 @@ static const CGFloat MZWidestDisplay = 660;
 
 @implementation MZToolbarBar
 
-+ (CGFloat)height { return 41; }
++ (CGFloat)height { return 43; }
 
 - (void)setTransport:(NSView *)view { _transport = [self replace:_transport with:view]; }
 - (void)setVolume:(NSView *)view { _volume = [self replace:_volume with:view]; }

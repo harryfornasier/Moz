@@ -9,6 +9,13 @@ extern NSString *const MZTracksPasteboardType;
 @property (nonatomic) BOOL showsExplicit;
 @end
 
+/// The title of a column, in line with the text below it.
+@interface MZHeaderCell : NSTableHeaderCell
+/// How much further the text below is from the edge.
+@property (nonatomic) CGFloat shift;
++ (void)useIn:(NSTableColumn *)column title:(NSString *)title;
+@end
+
 /// A list of songs.  Uses cells instead of views, which stay fast with thousands of
 /// songs on old Macs.
 @interface MZTrackTable : NSObject

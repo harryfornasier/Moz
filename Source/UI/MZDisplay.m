@@ -8,7 +8,10 @@
 
 /// With the round buttons.
 static const CGFloat MZSide = 23;
-static const CGFloat MZTimeWidth = 44;
+/// Next to the bar, and for an hour or more.
+static const CGFloat MZTimeWidth = 44, MZLongTimeWidth = 54;
+/// From the middle of the diamond to its tips.
+static const CGFloat MZDiamond = 4;
 static NSString *const MZVisualizerKey = @"showsVisualizer";
 
 static NSColor *MZRGB(int red, int green, int blue) {
@@ -74,17 +77,16 @@ static NSColor *MZRGB(int red, int green, int blue) {
     MZDotButton *_change, *_current;
     MZVisualizer *_visualizer;
     NSTimer *_timer;
-    /// While the user drags the knob, or -1.
+    /// While the user drags the diamond, or -1.
     NSTimeInterval _dragged;
     BOOL _showsDuration;
-    BOOL _isHovering;
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _dragged = -1;
         _showsDuration = [[NSUserDefaults standardUserDefaults] boolForKey:@"showsDuration"];
-        _heart = [MZGlyphButton buttonWithIcon:MZIconHeartEmpty size:12 frame:NSMakeRect(0, 0, 22, 18) target:self
+        _heart = [MZGlyphButton buttonWithIcon:MZIconHeartEmpty size:12 frame:NSMakeRect(0, 0, 22, 16) target:self
                                         action:@selector(toggleSaved:) toolTip:@"Add to Songs"];
         _change = [self dotWithAction:@selector(changeDisplay:) toolTip:@"Show or hide the visualizer"];
         _current = [self dotWithAction:@selector(showCurrentTrack:) toolTip:@"Go to the current song"];
@@ -96,8 +98,6 @@ static NSColor *MZRGB(int red, int green, int blue) {
         [center addObserver:self selector:@selector(playerDidChange) name:MZPlayerDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(playerDidChange) name:MZPlayerQueueDidChangeNotification object:nil];
         [center addObserver:self selector:@selector(playerDidChange) name:MZLibraryDidChangeNotification object:nil];
-        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
-            options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil]];
         [self playerDidChange];
     }
     return self;
@@ -130,21 +130,27 @@ static NSColor *MZRGB(int red, int green, int blue) {
 
 - (void)resizeSubviewsWithOldSize:(NSSize)oldSize {
     CGFloat height = NSHeight(self.bounds), width = NSWidth(self.bounds), right = width - MZSide - 22;
-    [_change setFrameOrigin:NSMakePoint(5, 12)];
-    [_current setFrameOrigin:NSMakePoint(width - 22, 12)];
-    _visualizer.frame = NSMakeRect(MZSide, 5, width - 2 * MZSide, 31);
-    [_heart setFrameOrigin:NSMakePoint(right, height - 20)];
+    CGFloat middle = floor((height - 17) / 2);
+    [_change setFrameOrigin:NSMakePoint(5, middle)];
+    [_current setFrameOrigin:NSMakePoint(width - 22, middle)];
+    _visualizer.frame = NSMakeRect(MZSide, floor((height - 31) / 2), width - 2 * MZSide, 31);
+    // In line with the title.
+    [_heart setFrameOrigin:NSMakePoint(right, height - 16)];
 }
+
+// The bar and the two lines are where iTunes 11 has them.
 
 - (NSRect)textRect {
     // As much space at both sides, so that the title is in the middle.
     CGFloat side = MZSide + 24;
-    return NSMakeRect(side, 12, MAX(10, NSWidth(self.bounds) - 2 * side), NSHeight(self.bounds) - 14);
+    return NSMakeRect(side, 15, MAX(10, NSWidth(self.bounds) - 2 * side), NSHeight(self.bounds) - 16);
 }
 
+- (CGFloat)timeWidth { return [MZPlayer shared].duration >= 3600 ? MZLongTimeWidth : MZTimeWidth; }
+
 - (NSRect)barRect {
-    CGFloat side = MZSide + MZTimeWidth - 6;
-    return NSMakeRect(side, 4, MAX(10, NSWidth(self.bounds) - 2 * side), 5);
+    CGFloat side = MZSide + [self timeWidth] - 6;
+    return NSMakeRect(side, 6, MAX(10, NSWidth(self.bounds) - 2 * side), 7);
 }
 
 #pragma mark State
@@ -195,10 +201,9 @@ static NSColor *MZRGB(int red, int green, int blue) {
 }
 
 - (void)positionDidChange {
-    NSRect rect = NSMakeRect(MZSide - 5, 1, NSWidth(self.bounds) - 2 * MZSide + 10, 11);
+    NSRect rect = NSMakeRect(MZSide - 5, 2, NSWidth(self.bounds) - 2 * MZSide + 10, 13);
     [self setNeedsDisplayInRect:rect];
 }
-
 
 - (void)toggleSaved:(id)sender {
     MZTrack *track = [MZPlayer shared].track;
@@ -225,7 +230,7 @@ static NSColor *MZRGB(int red, int green, int blue) {
                    MZRGB(192, 196, 168));
     } else if (![self isShowingVisualizer]) {
         NSRect text = [self textRect];
-        if (NSMaxY(dirtyRect) > NSMinY(text) + 1) [self drawTitle:track in:text];
+        if (NSMaxY(dirtyRect) > NSMinY(text) + 0.5) [self drawTitle:track in:text];
         [self drawPosition:player];
     }
     // The shadow of the edge.
@@ -253,51 +258,65 @@ static NSColor *MZRGB(int red, int green, int blue) {
     NSRect bar = [self barRect];
     NSTimeInterval duration = player.duration, position = _dragged >= 0 ? _dragged : player.position;
     NSColor *color = [NSColor colorWithCalibratedWhite:0.36 alpha:1];
-    NSFont *font = [NSFont systemFontOfSize:9];
+    NSFont *font = [NSFont systemFontOfSize:10];
     if (player.state == MZPlaybackLoading) {
         // In place of the bar, as there is no position yet.
-        MZDrawText(@"Loading\u2026", NSMakeRect(NSMinX(bar), 1, NSWidth(bar), 13), font, color, NSCenterTextAlignment);
+        MZDrawText(@"Loading\u2026", NSMakeRect(NSMinX(bar), 3, NSWidth(bar), 13), font, color, NSCenterTextAlignment);
         return;
     }
     NSString *elapsed = MZFormatTime(position);
     NSString *remaining = duration <= 0 ? @"" : _showsDuration ? MZFormatTime(duration)
         : [@"-" stringByAppendingString:MZFormatTime(ceil(duration - position))];
-    MZDrawText(elapsed, NSMakeRect(NSMinX(bar) - MZTimeWidth, 1, MZTimeWidth - 6, 11), font, color, NSRightTextAlignment);
-    MZDrawText(remaining, NSMakeRect(NSMaxX(bar) + 6, 1, MZTimeWidth - 6, 11), font, color, NSLeftTextAlignment);
+    CGFloat width = [self timeWidth];
+    MZDrawText(elapsed, NSMakeRect(NSMinX(bar) - width, 3, width - 6, 13), font, color, NSRightTextAlignment);
+    MZDrawText(remaining, NSMakeRect(NSMaxX(bar) + 6, 3, width - 6, 13), font, color, NSLeftTextAlignment);
 
-    NSBezierPath *track = [NSBezierPath bezierPathWithRoundedRect:bar xRadius:2.5 yRadius:2.5];
-    [MZRGB(195, 199, 172) set];
-    [track fill];
+    CGFloat x = [self diamondAt:duration > 0 ? position / duration : 0];
+    // Sunk into the display, with light on the edge below.
+    [MZRGB(248, 249, 234) set];
+    [[NSBezierPath bezierPathWithRoundedRect:NSOffsetRect(bar, 0, -1) xRadius:3.5 yRadius:3.5] fill];
+    [self drawBar:bar edge:@[MZRGB(118, 124, 105), MZRGB(167, 170, 149)] inside:@[MZRGB(160, 163, 143), MZRGB(192, 195, 176)]];
     if (duration <= 0) return;
-    CGFloat x = NSMinX(bar) + NSWidth(bar) * MIN(MAX(position / duration, 0), 1);
     [NSGraphicsContext saveGraphicsState];
-    [track addClip];
-    [MZRGB(105, 108, 93) set];
-    NSRectFill(NSMakeRect(NSMinX(bar), NSMinY(bar), x - NSMinX(bar), NSHeight(bar)));
+    NSRectClip(NSMakeRect(NSMinX(bar), NSMinY(bar), x - NSMinX(bar), NSHeight(bar)));
+    [self drawBar:bar edge:@[MZRGB(106, 110, 92), MZRGB(101, 104, 87)] inside:@[MZRGB(166, 168, 153), MZRGB(115, 118, 100)]];
     [NSGraphicsContext restoreGraphicsState];
-    if (_isHovering || _dragged >= 0) {
-        NSBezierPath *knob = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - 5, NSMidY(bar) - 5, 10, 10)];
-        [[NSColor whiteColor] set];
-        [knob fill];
-        [[NSColor colorWithCalibratedWhite:0.4 alpha:1] set];
-        [knob stroke];
-    }
+
+    NSBezierPath *diamond = [NSBezierPath bezierPath];
+    CGFloat y = NSMidY(bar);
+    [diamond moveToPoint:NSMakePoint(x, y + MZDiamond)];
+    [diamond lineToPoint:NSMakePoint(x + MZDiamond, y)];
+    [diamond lineToPoint:NSMakePoint(x, y - MZDiamond)];
+    [diamond lineToPoint:NSMakePoint(x - MZDiamond, y)];
+    [diamond closePath];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow = [NSShadow new];
+    shadow.shadowColor = [NSColor colorWithCalibratedWhite:0 alpha:0.6];
+    shadow.shadowOffset = NSMakeSize(0, -0.5);
+    shadow.shadowBlurRadius = 1;
+    [shadow set];
+    [[NSColor whiteColor] set];
+    [diamond fill];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+/// Both with the color at the top, and the one at the bottom.
+- (void)drawBar:(NSRect)bar edge:(NSArray *)edge inside:(NSArray *)inside {
+    [[[NSGradient alloc] initWithColors:edge] drawInBezierPath:[NSBezierPath bezierPathWithRoundedRect:bar xRadius:3.5 yRadius:3.5] angle:-90];
+    bar = NSInsetRect(bar, 1, 1);
+    [[[NSGradient alloc] initWithColors:inside] drawInBezierPath:[NSBezierPath bezierPathWithRoundedRect:bar xRadius:2.5 yRadius:2.5] angle:-90];
+}
+
+/// The diamond does not leave the bar.
+- (CGFloat)diamondAt:(double)part {
+    NSRect bar = NSInsetRect([self barRect], MZDiamond, 0);
+    return NSMinX(bar) + NSWidth(bar) * MIN(MAX(part, 0), 1);
 }
 
 #pragma mark Mouse
 
-- (void)mouseEntered:(NSEvent *)event {
-    _isHovering = YES;
-    [self positionDidChange];
-}
-
-- (void)mouseExited:(NSEvent *)event {
-    _isHovering = NO;
-    [self positionDidChange];
-}
-
 - (NSTimeInterval)positionAt:(NSPoint)point {
-    NSRect bar = [self barRect];
+    NSRect bar = NSInsetRect([self barRect], MZDiamond, 0);
     return [MZPlayer shared].duration * MIN(MAX((point.x - NSMinX(bar)) / NSWidth(bar), 0), 1);
 }
 
@@ -306,7 +325,7 @@ static NSColor *MZRGB(int red, int green, int blue) {
     if (!player.track) return;
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
     NSRect bar = [self barRect];
-    if (point.y > 13 || [self isShowingVisualizer]) {
+    if (point.y > 15 || [self isShowingVisualizer]) {
         if ([event clickCount] == 2) [MZActions showCurrentTrack];
     } else if (point.x > NSMaxX(bar) + 4) {
         _showsDuration = !_showsDuration;
