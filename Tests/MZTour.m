@@ -283,6 +283,8 @@ static void MZTestViews(MZMainWindow *main) {
 
     MZNowPlaying *side = MZFind(window.contentView, [MZNowPlaying class]);
     NSView *picture = side.subviews[1], *list = side.subviews[0];
+    // Slow machines are still busy with the list, and would leave out all of the steps.
+    MZPause(1);
     for (int i = 0; i < 2; i++) {
         // Every step, as looking from time to time can miss all of them.
         NSMutableArray *steps = [NSMutableArray array];
@@ -480,6 +482,12 @@ static void MZTour(void) {
     field.stringValue = @"Nothing";
     [NSApp sendAction:field.action to:field.target from:field];
     MZPicture(@"41-search-nothing", window);
+    kinds.selectedSegment = 0;
+    [NSApp sendAction:kinds.action to:kinds.target from:kinds];
+    MZPicture(@"43-search-no-songs", window);
+    field.stringValue = @"Serenade";
+    [NSApp sendAction:field.action to:field.target from:field];
+    MZExpect(MZWait(5, ^{ return (BOOL)([MZFind(results, [NSTableView class]) numberOfRows] > 10); }), @"shows the list again after a message");
     [(MZSidebar *)[main valueForKey:@"sidebar"] onSelect](@"history:recent", nil);
     MZPicture(@"42-recent", window);
 

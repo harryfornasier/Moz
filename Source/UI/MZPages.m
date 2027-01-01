@@ -216,6 +216,8 @@ static const CGFloat MZFooterHeight = 34;
 @interface MZPageView : NSView
 @property (nonatomic) NSView *header, *content, *footer, *message;
 @property (nonatomic) BOOL hidesHeader;
+/// For a message with text, as the lines of an empty list would go through it.
+@property (nonatomic) BOOL hidesContent;
 @end
 
 @implementation MZPageView
@@ -232,11 +234,17 @@ static const CGFloat MZFooterHeight = 34;
     [self arrangeSoon];
 }
 
-- (void)setContent:(NSView *)content { _content = [self replace:_content with:content]; }
+- (void)setContent:(NSView *)content {
+    // It can become a part of something else.
+    [_content setHidden:NO];
+    _content = [self replace:_content with:content];
+}
+
 - (void)setFooter:(NSView *)footer { _footer = [self replace:_footer with:footer]; }
 - (void)setMessage:(NSView *)message {
     [_message removeFromSuperview];
     _message = message;
+    _hidesContent = NO;
     if (message) [self addSubview:message positioned:NSWindowAbove relativeTo:nil];
     [self arrangeSoon];
 }
@@ -266,6 +274,7 @@ static const CGFloat MZFooterHeight = 34;
         bounds.size.height = MAX(0, NSHeight(bounds) - MZFooterHeight);
     }
     self.content.frame = bounds;
+    [self.content setHidden:self.hidesContent];
     self.message.frame = NSInsetRect(NSMakeRect(0, NSMidY(bounds) - 60, NSWidth(bounds), 120), 20, 0);
 }
 
@@ -709,6 +718,7 @@ static NSString *const MZBrowserKey = @"browser";
 - (void)showMessage:(NSString *)text button:(NSString *)title action:(dispatch_block_t)action {
     [self view];
     _pageView.message = [MZMessage text:text button:title action:action];
+    _pageView.hidesContent = YES;
     [self changed];
 }
 
