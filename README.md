@@ -22,7 +22,7 @@ You need an Intel Mac with OS X 10.9 or later, and **Spotify Premium**.
 
 ## Install
 
-1. Download the file that ends with `.dmg` from the [latest release](https://github.com/harryfornasier/Moz/releases/latest), about 90 MB. The "Source code" files there are not the app.
+1. Download the file that ends with `.dmg` from the [latest release](https://github.com/harryfornasier/Moz/releases/latest), about 185 MB. The other files there are source code, and not the app.
 2. Double-click it, and drag Moz onto the Applications folder next to it. Then open Moz from your Applications folder, and not from the window of the download.
 3. Moz is not signed, so OS X may refuse to open it. If so, click it with the Control key held down, choose "Open", and confirm. This is only needed once.
 
@@ -37,7 +37,7 @@ Moz then opens its preferences, where you set up two things.
 **2. Playback**
 
 1. Click "Get API Key" in the Playback preferences, and create a key on that page. It is not the Client ID. Do not share it with anybody.
-2. Paste it, and click "Set Up Playback". Moz downloads [VirtualBox](https://www.virtualbox.org) and Soloist, about 110 MB. Your Mac asks for your password once, as VirtualBox installs drivers. If you have VirtualBox already, Moz uses that.
+2. Paste it, and click "Set Up Playback". Moz installs [VirtualBox](https://www.virtualbox.org), which comes with it, and downloads Soloist, about 15 MB. Your Mac asks for your password once, as VirtualBox has drivers. If you have VirtualBox already, Moz uses that.
 3. Open Spotify on your phone in the same network, and choose "Moz" as the device to play on. This connects Soloist to your account, and is only needed once.
 
 If you have used an earlier version of Moz, it takes over your key and login by itself.
@@ -101,7 +101,7 @@ The Linux has two network cards. One is in your home network, so that phones fin
 | --- | --- |
 | Memory | 256 MB for the Linux, and what VirtualBox needs itself |
 | Processor | One core at most |
-| Disk | About 90 MB in the app, and up to 4 GB in `~/Library/Application Support/Moz/Machine`, of which 1 GB is for songs |
+| Disk | About 185 MB for the app, about as much for VirtualBox, and up to 4 GB in `~/Library/Application Support/Moz/Machine`, of which 1 GB is for songs |
 | Network | The Linux appears as another device called "moz" in your home network, so that phones find it. Only your Mac can control it |
 
 The machine does not show up in the window of VirtualBox, and leaves your own machines alone. Moz only installs VirtualBox 5.1.38, the last version for Mavericks, on macOS 10.12 and older. On newer ones, install a current VirtualBox first; nobody has tried that yet.
@@ -167,4 +167,4 @@ To test on a Mac, run `Scripts/build.sh --tests` and then `Tests/run.sh`. This u
 
 ## License
 
-[MIT](LICENSE). The app includes the licenses of the libraries in it. Moz is not made or endorsed by Spotify, and does not contain Soloist. The Linux in it consists of packages of Debian with licenses of their own, see [Machine/Linux.txt](Machine/Linux.txt), which also tells where to get their source code.
+[MIT](LICENSE). The app includes the licenses of the libraries in it. Moz is not made or endorsed by Spotify, and does not contain Soloist. The Linux in it consists of packages of Debian with licenses of their own, see [Machine/Linux.txt](Machine/Linux.txt), which also tells where to get their source code. The app also contains the installer of VirtualBox 5.1.38, with the GNU GPL version 2. If you pass Moz on, include the source code of VirtualBox, see [Machine/VirtualBox.txt](Machine/VirtualBox.txt).

@@ -3,7 +3,7 @@
 # usage: install.sh IMAGE
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/moz-install.XXXXXX") || exit 1
 trap 'hdiutil detach -quiet -force "$WORK" 2> /dev/null; rmdir "$WORK"' EXIT
-hdiutil attach -quiet -nobrowse -readonly -mountpoint "$WORK" "$1" || { echo "Could not open the download." >&2; exit 1; }
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$WORK" "$1" || { echo "Please download Moz again, as this copy is damaged." >&2; exit 1; }
 # This shows the usual window of OS X that asks for a password.
 ERROR=$(osascript - "$WORK/VirtualBox.pkg" 2>&1 > /dev/null <<'SCRIPT'
 on run arguments

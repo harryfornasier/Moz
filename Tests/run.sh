@@ -6,7 +6,7 @@
 #   tests      everything but the windows, against mock.py
 #   tour       opens the app, clicks through it, and puts pictures into build/pictures
 #   soloist    sets up and runs the machine, with stand-ins for VirtualBox and Linux
-#   install    opens the download of VirtualBox like Moz does, but without installing it
+#   install    opens the VirtualBox in Moz like Moz does, but without installing it
 #   single     opens two copies of the app, of which one must quit
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -64,10 +64,10 @@ for part in "$@"; do
             ! pgrep -lf 'machine\.(sh|py)' || { echo "FAILED: the machine is still running"; FAILED=1; }
             cat "$HOME_DIRECTORY/machine.log" ;;
         install)
-            url=$(sed -n 's/.*MZVirtualBoxURL = @"\(.*\)";/\1/p' Source/Player/MZSoloist.m)
-            hash=$(sed -n 's/.*MZVirtualBoxHash = @"\(.*\)";/\1/p' Source/Player/MZSoloist.m)
-            curl -fsS -o "$WORK/image.dmg" "$url"
-            echo "$hash  $WORK/image.dmg" | shasum -a 256 -c || FAILED=1
+            IMAGE=$BUILD/Moz.app/Contents/Resources/Machine/VirtualBox.dmg
+            # Like in an app that was downloaded.
+            xattr -w com.apple.quarantine "0083;00000000;Safari;" "$IMAGE"
+            hdiutil verify "$IMAGE" || FAILED=1
             # In place of the one that asks for the password.  $ANSWER is what the user does.
             mkdir "$WORK/bin"
             # shellcheck disable=SC2016
@@ -77,7 +77,7 @@ for part in "$@"; do
             exec 3>&1
             export SCRIPT=$WORK/script.applescript
             for answer in "" "0:1: execution error: User canceled. (-128)" "0:1: execution error: It is broken. (1)"; do
-                ANSWER=$answer PATH=$WORK/bin:$PATH "$BUILD/Moz.app/Contents/Resources/Machine/install.sh" "$WORK/image.dmg"
+                ANSWER=$answer PATH=$WORK/bin:$PATH "$BUILD/Moz.app/Contents/Resources/Machine/install.sh" "$IMAGE"
                 echo "code $?"
             done | tee "$WORK/codes"
             [ "$(grep code "$WORK/codes" | tr '\n' ' ')" = "code 0 code 128 code 1 " ] || FAILED=1
@@ -92,6 +92,7 @@ for part in "$@"; do
             hdiutil create -quiet -srcfolder "$WORK/image" "$WORK/test.dmg" || FAILED=1
             # shellcheck disable=SC2016
             printf '%s\n' '#!/bin/bash' 'sed -e "s/ with administrator privileges//" -e "s|\"/usr/sbin/installer|\"/usr/bin/sudo -n /usr/sbin/installer|" | /usr/bin/osascript "$@"' > "$WORK/bin/osascript"
+            xattr -w com.apple.quarantine "0083;00000000;Safari;" "$WORK/test.dmg"
             PATH=$WORK/bin:$PATH "$BUILD/Moz.app/Contents/Resources/Machine/install.sh" "$WORK/test.dmg" || FAILED=1
             [ "$(cat /tmp/moz-install-test)" = moz ] || { echo "FAILED: the package is not installed"; FAILED=1; }
             ! hdiutil info | grep moz-install || FAILED=1 ;;

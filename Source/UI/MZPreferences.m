@@ -282,8 +282,8 @@ static const CGFloat MZLeft = 150;
     } else if (!soloist.isInstalled) {
         status = soloist.hasVirtualBox
             ? @"Not set up yet. Moz downloads Spotify Soloist from Spotify, which is about 15 MB."
-            : @"Not set up yet. Moz downloads Spotify Soloist, and VirtualBox to run it, which is about 110 MB. "
-              @"Your Mac asks for your password once to install VirtualBox.";
+            : @"Not set up yet. Moz installs VirtualBox, for which your Mac asks for your password once, "
+              @"and downloads Spotify Soloist from Spotify, which is about 15 MB.";
     } else if (soloist.problem) {
         status = soloist.problem;
     } else if (isLinked) {

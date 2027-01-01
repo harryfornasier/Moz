@@ -9,4 +9,4 @@ their versions.  You can get the source code of each of them from Debian:
     https://archive.debian.org/debian-security/         the Linux kernel, package "linux"
 
 It does not contain Spotify Soloist, which Moz downloads from Spotify.
-VirtualBox is not a part of Moz either, and comes from https://www.virtualbox.org.
+VirtualBox, which runs this Linux, has a license of its own, see VirtualBox.txt.

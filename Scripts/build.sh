@@ -7,7 +7,7 @@
 set -euo pipefail
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
-VERSION=${MOZ_VERSION:-1.4.3}
+VERSION=${MOZ_VERSION:-1.5}
 
 "$ROOT/Scripts/build-libraries.sh"
 if [ ! -f "$BUILD/moz-linux.iso" ]; then
@@ -52,9 +52,13 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp "$ROOT/Resources/Moz.icns" "$APP/Contents/Resources/"
 cp "$BUILD/libraries/cacert.pem" "$APP/Contents/Resources/"
 cp "$BUILD/moz-linux.iso" "$ROOT"/Machine/{machine,install,status}.sh "$APP/Contents/Resources/Machine/"
+# The last one for 10.9.  Machine/VirtualBox.txt tells what has to come with it.
+download VirtualBox-5.1.38-122592-OSX.dmg ab97de5855e4aa2804f4a6219d0e4f5b14795f40c9c07b3a61bf81cf2cef5ed9 \
+    https://download.virtualbox.org/virtualbox/5.1.38/VirtualBox-5.1.38-122592-OSX.dmg
+cp "$BUILD/downloads/VirtualBox-5.1.38-122592-OSX.dmg" "$APP/Contents/Resources/Machine/VirtualBox.dmg"
 mkdir "$APP/Contents/Resources/Licenses"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/Licenses/Moz.txt"
-cp "$BUILD"/libraries/licenses/* "$ROOT/Machine/Linux.txt" "$APP/Contents/Resources/Licenses/"
+cp "$BUILD"/libraries/licenses/* "$ROOT"/Machine/{Linux,VirtualBox}.txt "$APP/Contents/Resources/Licenses/"
 python3 "$ROOT/Scripts/check-mavericks.py" "$APP/Contents/MacOS/Moz" "$(newer_sdk)"
 
 (cd "$BUILD" && rm -f Moz.tar.gz && COPYFILE_DISABLE=1 tar -czf Moz.tar.gz Moz.app)

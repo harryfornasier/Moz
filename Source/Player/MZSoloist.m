@@ -3,17 +3,13 @@
 #import "MZUtil.h"
 
 #include <arpa/inet.h>
-#include <CommonCrypto/CommonDigest.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 
 NSString *const MZSoloistDidChangeNotification = @"MZSoloistDidChange";
 
-/// The last version that is made for OS X 10.9.
-static NSString *const MZVirtualBoxURL = @"https://download.virtualbox.org/virtualbox/5.1.38/VirtualBox-5.1.38-122592-OSX.dmg";
-static NSString *const MZVirtualBoxHash = @"ab97de5855e4aa2804f4a6219d0e4f5b14795f40c9c07b3a61bf81cf2cef5ed9";
-/// macOS 10.13 wants a confirmation for its drivers, and newer ones need newer versions.
+/// Moz has the last VirtualBox for OS X 10.9.  macOS 10.13 wants a confirmation for its drivers, and newer ones need newer versions.
 static const double MZFoundationOfHighSierra = 1400;
 static const NSTimeInterval MZRestartDelay = 5;
 /// Starting takes some 20 seconds, but much longer on a busy disk.
@@ -491,56 +487,17 @@ typedef void (^MZProgress)(NSString *step, double fraction);
     return YES;
 }
 
-static NSString *MZHash(NSString *path) {
-    NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
-    if (!file) return nil;
-    CC_SHA256_CTX context;
-    CC_SHA256_Init(&context);
-    for (BOOL isDone = NO; !isDone;) @autoreleasepool {
-        NSData *data = [file readDataOfLength:1 << 20];
-        CC_SHA256_Update(&context, [data bytes], (CC_LONG)[data length]);
-        isDone = ![data length];
-    }
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(digest, &context);
-    NSMutableString *result = [NSMutableString string];
-    for (size_t i = 0; i < sizeof digest; i++) [result appendFormat:@"%02x", digest[i]];
-    return result;
-}
-
 - (BOOL)installVirtualBox:(MZProgress)progress error:(NSError **)error {
     if (NSFoundationVersionNumber >= MZFoundationOfHighSierra) {
         *error = MZMakeError(MZErrorUnknown, @"Please install VirtualBox from virtualbox.org first. Moz can only do that itself on older Macs.");
         return NO;
     }
-    NSString *image = [self inHome:@"VirtualBox.dmg"];
-    if (![MZHash(image) isEqual:MZVirtualBoxHash]) {
-        NSString *step = @"Downloading VirtualBox\u2026";
-        progress(step, 0);
-        MZRequest *request = [MZRequest get:MZVirtualBoxURL];
-        request.outputPath = image;
-        request.progress = ^(double fraction) { progress(step, fraction); };
-        __block NSError *failure;
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        [[MZHTTP shared] send:request completion:^(MZResponse *response, NSError *error) {
-            failure = error ?: response.isSuccess ? error
-                : MZMakeError(response.status, [NSString stringWithFormat:@"Could not download VirtualBox (status %ld).", (long)response.status]);
-            dispatch_semaphore_signal(done);
-        }];
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-        if (!failure && ![MZHash(image) isEqual:MZVirtualBoxHash]) {
-            failure = MZMakeError(MZErrorUnknown, @"The download of VirtualBox is damaged. Please try again.");
-        }
-        if (failure) {
-            [[NSFileManager defaultManager] removeItemAtPath:image error:NULL];
-            *error = failure;
-            return NO;
-        }
-    }
+    // Earlier versions of Moz downloaded it to there.
+    [[NSFileManager defaultManager] removeItemAtPath:[self inHome:@"VirtualBox.dmg"] error:NULL];
     progress(@"Installing VirtualBox. Please type the password of your Mac\u2026", -1);
     NSTask *task = [NSTask new];
     task.launchPath = @"/bin/bash";
-    task.arguments = @[[self inSupport:@"install.sh"], image];
+    task.arguments = @[[self inSupport:@"install.sh"], [self inSupport:@"VirtualBox.dmg"]];
     task.standardInput = [NSFileHandle fileHandleWithNullDevice];
     NSString *reason;
     if (!MZRun(task, &reason) || ![self hasVirtualBox]) {
@@ -549,7 +506,6 @@ static NSString *MZHash(NSString *path) {
             : MZMakeError(MZErrorUnknown, [@"Could not install VirtualBox. " stringByAppendingString:reason ?: @""]);
         return NO;
     }
-    [[NSFileManager defaultManager] removeItemAtPath:image error:NULL];
     return YES;
 }
 

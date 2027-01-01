@@ -15,7 +15,7 @@ ln -s /Applications "$WORK/content/Applications"
 tiffutil -cathidpicheck Resources/Installer/background.png Resources/Installer/background@2x.png \
     -out "$WORK/content/.background/picture.tiff" 2> /dev/null
 # Both formats can be read by OS X 10.9, unlike what newer systems prefer.
-hdiutil create -quiet -srcfolder "$WORK/content" -volname Moz -fs HFS+ -size 160m -format UDRW "$WORK/moz.dmg"
+hdiutil create -quiet -srcfolder "$WORK/content" -volname Moz -fs HFS+ -size 300m -format UDRW "$WORK/moz.dmg"
 hdiutil attach -quiet -noautoopen "$WORK/moz.dmg"
 touch "$WORK/open"
 
